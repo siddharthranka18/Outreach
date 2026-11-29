@@ -9,7 +9,8 @@ User=ubuntu
 WorkingDirectory=/home/ubuntu/Outreach/startup-outreach-agent
 Environment=PYTHONPATH=src
 Environment=OUTREACH_APPLICATION_FOLDER=/home/ubuntu/outreach-applications
+EnvironmentFile=-/home/ubuntu/.config/outreach/prep-telegram.env
 UMask=0077
-ExecStart=/home/ubuntu/Outreach/startup-outreach-agent/.venv/bin/python -m startup_agent.application_prep
+ExecStart=/home/ubuntu/Outreach/startup-outreach-agent/.venv/bin/python -m startup_agent.application_prep --telegram
 TimeoutStartSec=15min
 Nice=5

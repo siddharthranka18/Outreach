@@ -14,6 +14,7 @@ from sqlalchemy import select
 import yaml
 
 from startup_agent.application_artifacts import resume_evidence, safe_file_label, tailored_resume, update_tracker
+from startup_agent.application_telegram import prep_telegram_card, publish_prep_telegram_review, save_prep_telegram_review
 from startup_agent.config.settings import Settings
 from startup_agent.database.engine import create_db_engine
 from startup_agent.database.models import CompanyModel, JobModel
@@ -80,7 +81,7 @@ def _drafts(job, posting, fit, profile, answers):
     referral = (f"Hi [Name], I’m {profile.name}. I’m preparing an application for the {posting.title} "
                 f"role at {job.company.company_name}.{relevant} If you’re familiar with the team, "
                 f"would you be open to sharing any advice or referring me if you think I could be a fit? {job.job_url}")
-    return replies, people, published, referral
+    return replies, people, published, referral, intro
 
 
 def _render_review(job, posting, fit, evidence_label):
@@ -197,6 +198,7 @@ def prepare_applications(session, settings, root, *, now=None, client=None, manu
     if not resume.is_file():
         report += ["Résumé source pending. The fit checks below use your candidate profile until a private Word résumé is provided.", ""]
     prepared = 0
+    telegram_cards = []
     for job, posting, fit in assessed:
         report.extend(_render_review(job, posting, fit, "Original résumé evidence" if resume.is_file() else "Candidate profile evidence"))
         base_row = (job.job_url, day, job.company.company_name, posting.title)
@@ -213,7 +215,9 @@ def prepare_applications(session, settings, root, *, now=None, client=None, manu
             f"{posting.title}\n{job.job_url}\nSource: {posting.source}\n"
             f"Published: {posting.published_at or 'unverified'}\n\n{posting.description}\n", encoding="utf-8",
         )
-        replies, people, inbox, referral = _drafts(job, posting, fit, profile, answers)
+        replies, people, inbox, referral, intro = _drafts(job, posting, fit, profile, answers)
+        if not manual:
+            telegram_cards.append(prep_telegram_card(job, posting, fit, people, referral, intro, hours))
         report += [f"Files: [{folder.name}]({folder.name}/JD.txt)", "", "### Résumé edits", ""]
         if resume.is_file():
             try:
@@ -241,6 +245,10 @@ def prepare_applications(session, settings, root, *, now=None, client=None, manu
     if not assessed:
         report += ["No verified fresh jobs were available for fit review.", ""]
     update_tracker(root / "Job_Tracker.xlsx", rows)
+    if not manual:
+        save_prep_telegram_review(
+            report_file, hours, telegram_cards, len(rows["Skipped"]) - len(unavailable), len(unavailable),
+        )
     temporary = report_file.with_suffix(".tmp")
     temporary.write_text("\n".join(report), encoding="utf-8")
     temporary.replace(report_file)
@@ -252,9 +260,12 @@ def main(argv=None):
     parser.add_argument("--root", type=Path, help="Private application folder with profile.md, standard_answers.md and Resume.docx.")
     parser.add_argument("--jd", type=Path, help="Review a pasted JD independently from the daily freshness results.")
     parser.add_argument("--job-id", type=int, help="Stored posting identity to use with --jd.")
+    parser.add_argument("--telegram", action="store_true", help="Send the daily result to the configured private Telegram chat.")
     args = parser.parse_args(argv)
     if bool(args.jd) != bool(args.job_id):
         parser.error("--jd and --job-id must be used together.")
+    if args.telegram and args.jd:
+        parser.error("--telegram publishes the daily review only.")
     settings = Settings.load()
     root = (args.root or Path(os.getenv("OUTREACH_APPLICATION_FOLDER") or settings.data_dir / "processed/application_prep")).resolve()
     factory = create_session_factory(create_db_engine(settings.database_url))
@@ -268,6 +279,8 @@ def main(argv=None):
                                         job.location or "", None, "User-provided JD"))
         path = prepare_applications(session, settings, root, manual=manual)
     print(f"Application review ready at {path}")
+    if args.telegram:
+        print(f"Telegram confirmed {publish_prep_telegram_review(path)} application review message(s).")
     return 0
 
 
