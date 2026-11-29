@@ -48,6 +48,10 @@ For a second scheduler, create a fine-grained GitHub token scoped to the Outreac
 
 The hosted workflow checks reviewed companies, existing discovery results, and a sample of the Startups Gallery India directory for hiring contacts and public ATS openings. Matching roles get application cards. Enquiry cards require a published hiring email and an email draft.
 
+### Morning application review
+
+The Oracle VM posts a separate application review to the same private Telegram chat at 9:45 AM IST. It checks the employer's original publication date and job description, then posts qualifying roles with fit evidence, draft text, and a direct apply button. You also get a summary when no roles qualify. The [setup guide](startup-outreach-agent/docs/APPLICATION_PREP.md) covers the private review files, tracker, and optional Word résumé template.
+
 ### Receive Telegram taps by webhook
 
 1. Update `Code.gs` in the existing Apps Script project. In **Deploy → Manage deployments**, edit the active web app and deploy a **New version**.
