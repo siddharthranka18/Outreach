@@ -1,0 +1,9 @@
+[Unit]
+Description=Prepare Outreach application packets each morning
+
+[Timer]
+OnCalendar=*-*-* 09:45:00 Asia/Kolkata
+Persistent=true
+
+[Install]
+WantedBy=timers.target

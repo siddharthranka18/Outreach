@@ -1,0 +1,15 @@
+[Unit]
+Description=Prepare private Outreach application review files
+Wants=network-online.target
+After=network-online.target outreach-digest.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+WorkingDirectory=/home/ubuntu/Outreach/startup-outreach-agent
+Environment=PYTHONPATH=src
+Environment=OUTREACH_APPLICATION_FOLDER=/home/ubuntu/outreach-applications
+UMask=0077
+ExecStart=/home/ubuntu/Outreach/startup-outreach-agent/.venv/bin/python -m startup_agent.application_prep
+TimeoutStartSec=15min
+Nice=5
