@@ -22,7 +22,12 @@ def test_freehire_queries_and_reuses_only_verified_size(tmp_path):
            "countries": ["in"], "location": "Bengaluru",
            "url": "https://jobs.ashbyhq.com/studio/test", "description": "<p>Python APIs</p>"}
     client.get.side_effect = [
-        httpx.Response(200, json={"data": [job, {**job, "closed_at": "2026-11-21"}]}),
+        httpx.Response(200, json={"data": [
+            job,
+            {**job, "closed_at": "2026-11-21"},
+            {**job, "url": "", "apply_url": "https://freehire.me/apply/other",
+             "public_slug": "studio-other-intern", "title": "Backend Developer Intern"},
+        ]}),
         httpx.Response(200, json={"data": []}),
     ]
     source = FreehireDiscoverySource({"studio": ("studio.example", {
@@ -31,11 +36,13 @@ def test_freehire_queries_and_reuses_only_verified_size(tmp_path):
         {"platform": "ashby", "board_token": "studio", "website": "https://studio.example"},
     ])
     result = source.discover()
-    assert source.fetched_count == 2
-    assert len(result.jobs) == 1
+    assert source.fetched_count == 3
+    assert len(result.jobs) == 2
     assert result.jobs[0].location == "Bengaluru, India"
     assert result.jobs[0].description == "Python APIs"
     assert result.companies[0].employee_count == "11-50"
+    assert result.jobs[1].job_url == "https://freehire.me/apply/other"
+    assert client.get.call_args_list[0].kwargs["params"]["seniority"] == "intern"
     assert client.get.call_args_list[0].kwargs["params"]["countries"] == "in"
     assert client.get.call_args_list[1].kwargs["params"]["regions"] == "global"
 

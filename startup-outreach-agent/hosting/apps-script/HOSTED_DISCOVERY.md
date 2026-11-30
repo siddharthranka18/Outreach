@@ -33,6 +33,12 @@ Set `outreach_upgrades.enabled` to `false` in the VM config to stop drafting upg
 
 ## Career Ops
 
+The hosted digest reserves up to 12 new standard enquiry drafts, rotates through up to 60 employers, and gives verified senior-role signals at 2–50-person startups a separate, attachment-free review path. Employer pages must publish a same-domain inbox. Apps Script still requires approval before sending any employer email.
+
+Update the existing web app deployment to enable delivery-aware Stretch backfill. Eligible roles take priority. After applying saved Skip and Applied checks, the web app fills a shortfall up to ten with clearly labeled internship pitches for verified 0–1 year junior roles at companies up to 100 employees.
+
+The ATS importer accepts multiple --source options. Supported sources include the SimplifyJobs listing JSON, the Sarthzk company registry, and Career Ops portal definitions. Only boards matched to independently verified small employers enter routine discovery. Early funding alone qualifies a role for internship review with the headcount marked unconfirmed.
+
 Run the Alembic migration before starting a digest with this version. The VM reads the feature flags in `config/sources.yaml`. It checks shortlisted public ATS postings during live delivery. The stored-data preview shows saved liveness and matching decisions without making those checks again. The VM records rescue, relist and expiry counts in `data/processed/source_counts.json`.
 
 Import a reviewed employer registry from the agent directory with `PYTHONPATH=src .venv/bin/python -m startup_agent.discovery.career_ops_importer --source <file-directory-or-https-url>`. Only boards with verified headcount of up to 200 employees enter discovery. The importer stores boards with unresolved sizes for later enrichment. Boards paused after repeated failures can be reviewed by checking `ats_boards` in SQLite. Quiet boards are polled weekly.

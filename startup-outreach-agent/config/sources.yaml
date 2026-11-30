@@ -1,6 +1,7 @@
 version: "1.0"
 career_ops_upgrades:
   enabled: true
+  stretch_backfill: {enabled: true, application_target: 10, max_company_employees: 100}
   api_liveness_check:
     enabled: true
     lever_404_authoritative: false
@@ -177,8 +178,8 @@ sources:
     display_name: Employer contact research
     type: enquiry_options
     enabled: true
-    description: Five employer pages; selected general inboxes for published 2-50 staff and current monthly HN hiring evidence.
-    options: {allow_generic_small_inboxes: true, trust_hn_hiring_contacts: true, max_employers: 80, max_new_drafts: 15, gallery_profiles: 60, max_seconds: 900}
+    description: Rotating employer pages and published inboxes for verified small startups.
+    options: {allow_generic_small_inboxes: true, trust_hn_hiring_contacts: true, max_employers: 60, max_new_drafts: 12, gallery_profiles: 12, gallery_max_seconds: 25, max_seconds: 900}
   - {name: remoteok, display_name: Remote OK, type: public_jobs_api, enabled: true, url: 'https://remoteok.com/api', description: Explicit India/worldwide technical early-career titles with reviewed employers.}
   - name: freehire
     display_name: Freehire

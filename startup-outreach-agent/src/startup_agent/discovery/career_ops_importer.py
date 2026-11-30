@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter, defaultdict
+import json
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
@@ -15,10 +16,12 @@ from startup_agent.database.models import AtsBoardModel, CompanyModel
 from startup_agent.database.repositories import _is_indirect_company_url
 from startup_agent.database.session import create_session_factory
 from startup_agent.discovery.direct_ats import extract_ats_target
-from startup_agent.discovery.public_ats import workday_endpoints
+from startup_agent.discovery.public_ats import PLATFORMS, workday_endpoints
 from startup_agent.matching.startup_filter import StartupEligibilityFilter, StartupEligibilityStatus
 from startup_agent.utils.http_client import HttpClient
 from startup_agent.utils.normalizers import normalize_name
+
+IMPORTABLE = {"greenhouse", "ashby", "lever", "recruitee"} | PLATFORMS
 
 
 def _domain(value):
@@ -51,23 +54,30 @@ def _registry_rows(data):
 
 
 def _source_documents(source):
+    def parse(content, suffix):
+        if len(content) > 24_000_000:
+            raise ValueError("Employer registry exceeds the size limit.")
+        if suffix == ".ndjson":
+            return [json.loads(line) for line in content.splitlines() if line.strip()]
+        return json.loads(content) if suffix == ".json" else yaml.safe_load(content)
+
     if source.startswith(("https://", "http://")):
         content = HttpClient(timeout=10, max_retries=0, public_only=True).get(source).text
-        if len(content) > 2_000_000:
-            raise ValueError("Employer registry exceeds the size limit.")
-        yield yaml.safe_load(content)
+        yield parse(content, Path(urlsplit(source).path).suffix.lower())
         return
     path = Path(source)
     if not path.exists():
         raise FileNotFoundError(path)
-    paths = sorted(file for file in path.rglob("*") if file.suffix.lower() in {".yaml", ".yml", ".json"}) if path.is_dir() else [path]
+    paths = sorted(file for file in path.rglob("*") if file.suffix.lower() in {
+        ".yaml", ".yml", ".json", ".ndjson",
+    }) if path.is_dir() else [path]
     for file in paths:
-        yield yaml.safe_load(file.read_text(encoding="utf-8"))
+        yield parse(file.read_text(encoding="utf-8"), file.suffix.lower())
 
 
 def _board_entries(row):
     name = row.get("name") or row.get("company_name")
-    if not isinstance(name, str) or not name.strip() or row.get("enabled") is False:
+    if not isinstance(name, str) or not name.strip() or row.get("enabled") is False or row.get("retired") is True:
         return
     config = row.get("ats")
     configurations = row.get("boards") or ([config] if isinstance(config, dict) else [{}])
@@ -86,13 +96,19 @@ def _board_entries(row):
                 target = extract_ats_target(url, name, "")
             except ValueError:
                 continue
-            if target:
+            if target and target["platform"] in IMPORTABLE:
                 yield target["platform"], target["board_token"], name.strip(), declared_domain, url
                 break
         else:
             provider = values.get("platform") or values.get("provider") or (config if isinstance(config, str) else "")
-            token = values.get("board_token") or values.get("token") or values.get("slug")
-            if not isinstance(provider, str) or not isinstance(token, str) or not re.fullmatch(r"[a-z0-9_-]+", provider):
+            ats_config = values.get("ats_config") or {}
+            if isinstance(ats_config, dict) and ats_config:
+                token = ats_config.get("board_token") or ats_config.get("site")
+                if provider == "workday" and ats_config.get("host") and token:
+                    token = f"{ats_config['host']}/{token}"
+            else:
+                token = values.get("board_token") or values.get("token") or values.get("slug")
+            if not isinstance(provider, str) or provider not in IMPORTABLE or not isinstance(token, str):
                 continue
             if provider == "workday":
                 try:
@@ -142,12 +158,18 @@ def import_registry(session, source, size_evidence):
     entries = {}
     for data in _source_documents(source):
         for item in _registry_rows(data):
+            if "active" in item and item.get("active") is not True:
+                continue
             for platform, token, name, domain, url in _board_entries(item):
                 entries.setdefault((platform, token), (name, domain, url))
     result = Counter()
     for (platform, token), (name, domain, url) in entries.items():
         domain, _, status = _resolve_employer(name, domain, by_domain, by_name)
         board = session.get(AtsBoardModel, (platform, token))
+        if board is not None and board.size_status == "eligible" and board.website and board.website != (
+            f"https://{domain}" if domain else None
+        ):
+            continue
         if board is None:
             board = AtsBoardModel(platform=platform, board_token=token)
             session.add(board)
@@ -175,16 +197,19 @@ def registry_targets(session, size_evidence, platforms):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--source", required=True, help="Local YAML/JSON file, directory, or public HTTPS URL.")
+    parser.add_argument("--source", required=True, action="append",
+                        help="Local YAML, JSON or NDJSON file, directory, or public HTTPS URL. Repeat for multiple registries.")
     args = parser.parse_args()
     settings = Settings.load()
     path = settings.config_dir / "company_sizes.yaml"
     size_evidence = yaml.safe_load(path.read_text(encoding="utf-8")) or {} if path.is_file() else {}
     factory = create_session_factory(create_db_engine(settings.database_url))
     with factory.begin() as session:
-        result = import_registry(session, args.source, size_evidence)
-    print(f"Imported {sum(result.values())} boards. Eligible: {result['eligible']}, "
-          f"unknown size: {result['unknown']}, over size limit: {result['ineligible']}.")
+        for source in args.source:
+            result = import_registry(session, source, size_evidence)
+            session.flush()
+            print(f"Recorded {sum(result.values())} boards. Eligible: {result['eligible']}, "
+                  f"unknown size: {result['unknown']}, over size limit: {result['ineligible']}.")
 
 
 if __name__ == "__main__":

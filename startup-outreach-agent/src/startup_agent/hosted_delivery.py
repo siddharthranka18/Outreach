@@ -35,6 +35,10 @@ from startup_agent.utils.http_client import HttpClient
 from startup_agent.utils.normalizers import normalize_name
 from startup_agent.routing import junior_pitch_context
 from startup_agent.outreach_upgrades import followup_policy, upgrade_cards
+from startup_agent.matching.shadow_intern import shadow_intern_signals
+from startup_agent.matching.classifier import OpportunityType
+from startup_agent.matching.eligibility import EligibilityStatus
+from startup_agent.matching.scorer import OpportunityScorer
 
 logger = logging.getLogger(__name__)
 EMAIL = re.compile(r"[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,}")
@@ -106,7 +110,9 @@ def hiring_email(page: BeautifulSoup, domain: str, reviewed_email: str = "", *, 
             )
         )):
             addresses.add(address)
-    return next((address for address in sorted(addresses, key=lambda item: (item != reviewed_email, item not in email_hints, item))
+    return next((address for address in sorted(addresses, key=lambda item: (
+                    item != reviewed_email, item not in email_hints, item.split("@")[0] in SMALL_INBOXES, item,
+                 ))
                  if EMAIL.fullmatch(address) and address.rsplit("@", 1)[1] == domain
                  and (address.split("@")[0] not in SMALL_INBOXES or generic_allowed)), None)
 
@@ -162,7 +168,7 @@ def board_jobs(urls: list[str], name: str, website: str, size: str, client: Http
 
 
 def enquiry_candidates(session: Session, settings: Settings, profile: CandidateProfile, history=None,
-                       *, upgrades_ready=False, deadline=None) -> list[dict]:
+                       *, upgrades_ready=False, deadline=None, shadow=None) -> list[dict]:
     if any(s.name == "enquiry_research" and not s.enabled for s in settings.sources):
         return []
     size_filter = StartupEligibilityFilter(max_employees=profile.preferences.small_startup_max_employees)
@@ -222,9 +228,11 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
     gallery_cursor_path=settings.data_dir/'processed/gallery_cursor.txt'
     try:gallery_offset=int(gallery_cursor_path.read_text())
     except (OSError,ValueError):gallery_offset=0
-    gallery_count=max(1,min(100,int(options.get('gallery_profiles',60))))
+    gallery_count=max(0,min(100,int(options.get('gallery_profiles',60))))
+    gallery_client = HttpClient(timeout=5, max_retries=0, public_only=True)
+    gallery_client.deadline = min(deadline, time.monotonic() + min(60, int(options.get("gallery_max_seconds", 25))))
     try:
-        gallery=gallery_leads(client, max_profiles=gallery_count,offset=gallery_offset)
+        gallery=gallery_leads(gallery_client, max_profiles=gallery_count,offset=gallery_offset) if gallery_count else []
     except (httpx.HTTPError,OSError,ValueError):
         logger.warning('Gallery research unavailable; continuing with stored employers.')
         gallery=[]
@@ -267,6 +275,7 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
     eligible=[(domain,lead) for domain,lead in eligible if domain in soft_entry_domains or not any(
         f'https://{domain}/#outreach-enquiry'+suffix in handled for suffix in ('','-form'))]
     pitch_contexts = {}
+    scorer = OpportunityScorer(profile)
     for job in session.scalars(select(JobModel).where(JobModel.status == "open")):
         context = junior_pitch_context(job, job.company, profile)
         if context:
@@ -292,7 +301,11 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
             research_queue.append((domain, lead))
     eligible = research_queue
     offset = cursor % len(eligible) if eligible else 0
-    window = (eligible[offset:] + eligible[:offset])[:max(1,min(100,int(options.get("max_employers",80))))]
+    cap = max(1, min(100, int(options.get("max_employers", 60))))
+    rotated = eligible[offset:] + eligible[:offset]
+    priority = [(domain, lead) for domain, lead in rotated if domain in (shadow or {})][:min(6, cap)]
+    priority_domains = {domain for domain, _ in priority}
+    window = priority + [(domain, lead) for domain, lead in rotated if domain not in priority_domains][:cap-len(priority)]
     cursor_path.parent.mkdir(parents=True, exist_ok=True)
     processed=0
     for domain, lead in window:
@@ -341,10 +354,18 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
         for current in current_jobs:
             context = junior_pitch_context(current,model,profile)
             if context: pitch_context = context
-        if any(early_tech_role(job.job_title) and not junior_pitch_context(job,model,profile) for job in current_jobs):
+        if any(
+            (match := scorer.score(
+                job_id=None, job_title=job.job_title, company_name=name, job_url=job.job_url,
+                description=job.description, location=job.location, employment_type=job.employment_type,
+                experience_level=job.experience_level, employee_count=size,
+            )).opportunity_type in {OpportunityType.INTERNSHIP, OpportunityType.COOP_STUDENT}
+            and match.eligibility_status == EligibilityStatus.ELIGIBLE
+            for job in current_jobs if early_tech_role(job.job_title)
+        ):
             model.research_status = "has_open_role"
             continue
-        if not pitch_context and any(early_tech_role(node.get_text(" ", strip=True)) for _, contact_page in pages
+        if not current_jobs and not pitch_context and any(early_tech_role(node.get_text(" ", strip=True)) for _, contact_page in pages
                for node in contact_page.select("h2, h3, h4, a[href], button")):
             model.research_status = "has_open_role"
             continue
@@ -380,6 +401,8 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
     if board_health:
         board_health.save(session)
     cursor_path.write_text(json.dumps({"offset": offset + processed}), encoding="utf-8")
+    logger.info("Enquiry research checked %d employers and found %d contacts, with %d cached contacts.",
+                processed, len(candidates), len(cached_candidates))
     return candidates + cached_candidates
 
 
@@ -536,16 +559,23 @@ def publish_hosted_shortlist(session: Session, settings: Settings, *, enquiries_
     history_response = hosted_request(endpoint, secret, "enquiry-history", [])
     history = history_response["entries"]
     upgrades_ready = history_response.get("outreach_upgrades_ready") is True
+    stretch_ready = history_response.get("stretch_backfill_ready") is True
+    shadow_options = settings.outreach_upgrades.get("shadow_intern_from_senior_jd", {})
+    shadow = (
+        shadow_intern_signals(session, profile, shadow_options, settings=settings)
+        if upgrades_ready and settings.outreach_upgrades.get("enabled") and shadow_options.get("enabled")
+        else {}
+    )
     # Contact research precedes ranking, liveness checks and draft generation.
     candidates = enquiry_candidates(session, settings, profile, history=history, upgrades_ready=upgrades_ready,
-                                    deadline=deadline - 345 if deadline else None)
+                                    deadline=deadline - 330 if deadline else None, shadow=shadow)
     if not any(source.name == "enquiry_research" and not source.enabled for source in settings.sources):
         spreadsheet = spreadsheet_enquiry_candidates(session, settings)
         spreadsheet_domains = {lead["domain"] for lead in spreadsheet}
         candidates = spreadsheet + [lead for lead in candidates if lead["domain"] not in spreadsheet_domains]
     routes = [
         route for route in build_outreach_routes(
-            session, settings, internship_review=True, check_liveness=not enquiries_only,
+            session, settings, internship_review=True, check_liveness=not enquiries_only, collect_stretch=stretch_ready,
         ) if route.job_id is not None and route.url
     ]
     job_urls = {}
@@ -564,37 +594,49 @@ def publish_hosted_shortlist(session: Session, settings: Settings, *, enquiries_
                 aliases.setdefault(key, []).append(identity)
     route_cards = [
         {"job_url": url, "text": format_digest([route]).split("\n\n", 1)[1],
+         **({"stretch": True} if route.stretch else {}),
+         **({"review_only": True} if route.review_note or route.action == "Confirm location" else {}),
          **({"canonical_job_key": key,
              "alias_urls": [alias for alias in dict.fromkeys(aliases[key]) if alias != url][:5]} if key else {})}
         for route in routes
         for url, key in (job_urls[route.job_id],)
     ]
-    cards = [card for route, card in zip(routes, route_cards) if not route.review_note]
-    review_cards = [card for route, card in zip(routes, route_cards) if route.review_note]
+    cards = [card for card in route_cards if not card.get("review_only") and not card.get("stretch")]
+    review_cards = [card for card in route_cards if card.get("review_only")]
+    stretch_cards = [card for card in route_cards if card.get("stretch")]
     matching_companies = set()
     for company in session.scalars(select(CompanyModel).join(JobModel).where(
-        JobModel.id.in_([route.job_id for route in routes]),
+        JobModel.id.in_([route.job_id for route in routes if not route.review_note and not route.stretch
+                         and route.action != "Confirm location"]),
     )):
         matching_companies.update((company.normalized_name, employer_domain(company.website)))
     enquiry_options=next((s.options for s in settings.sources if s.name=='enquiry_research'),{})
+    upgrades = upgrade_cards(session, settings, profile, candidates, matching_companies, history, [],
+                             deadline=deadline - 230 if deadline else None, shadow=shadow) if upgrades_ready else []
+    upgrade_recipients = {card["draft"]["recipient"] for card in upgrades}
+    upgrade_companies = {employer_domain(card["job_url"]) for card in upgrades}
+    candidates = [lead for lead in candidates
+                  if lead.get("recipient") not in upgrade_recipients and lead["domain"] not in upgrade_companies]
     enquiries = cold_enquiry_cards(candidates, profile, matching_companies, history,
-                                 max_new_drafts=enquiry_options.get('max_new_drafts',15), settings=settings,
+                                 max_new_drafts=enquiry_options.get('max_new_drafts',12), settings=settings,
                                  deadline=deadline - 155 if deadline else None)
     # Leave room in the 30-card Telegram delivery limit for enquiries.
-    cards = (enquiries if enquiries_only else [*cards[:15], *enquiries[:15], *review_cards, *cards[15:]])[:100]
-    upgrades = upgrade_cards(session, settings, profile, candidates, matching_companies, history, enquiries,
-                             deadline=deadline - 115 if deadline else None) if upgrades_ready else []
+    cards = (enquiries if enquiries_only else [
+        *cards[:15], *enquiries[:12], *cards[15:73], *stretch_cards, *review_cards, *enquiries[12:],
+    ])[:100]
     cards = [*cards[:100-len(upgrades)], *upgrades]
     if upgrades_ready:
         logger.info("Prepared %d high-reply outreach review cards.", len(upgrades))
     logger.info("Prepared %d email enquiry card(s) for hosted review.", len(enquiries))
     logger.info("Prepared %d ranked application routes and %d total hosted cards.", len(routes), len(cards))
     logger.info("Prepared %d internship review cards with wider company-size criteria.", len(review_cards))
+    logger.info("Prepared %d stretch internship-pitch candidates.", len(stretch_cards))
     funnel = source_funnel(session, settings, routes=routes)
     summary = format_funnel(funnel)
     logger.info("%s", summary)
     kwargs = {"outreach_policy": followup_policy(settings.outreach_upgrades)} if upgrades_ready else {}
-    result = hosted_request(endpoint, secret, run_id, cards, summary=format_heartbeat(funnel), **kwargs)
+    lead_counts = f"Prepared {len(routes)} job routes, {len(enquiries)} standard enquiries and {len(upgrades)} technical drafts.\n"
+    result = hosted_request(endpoint, secret, run_id, cards, summary=lead_counts + format_heartbeat(funnel), **kwargs)
     if type(result.get("sent")) is not int:
         raise RuntimeError("Apps Script did not confirm the Telegram delivery count.")
     logger.info("Hosted review accepted %d cards and delivered %d after saved-action checks.", len(cards), result["sent"])

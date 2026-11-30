@@ -29,7 +29,7 @@ def _fallback_due(entry, options):
 
 
 def upgrade_cards(session, settings, profile, candidates, matches, history, standard_cards, *,
-                  preview=False, deadline=None):
+                  preview=False, deadline=None, shadow=None):
     options = settings.outreach_upgrades
     if not options.get("enabled"):
         return []
@@ -37,13 +37,15 @@ def upgrade_cards(session, settings, profile, candidates, matches, history, stan
     micro_options = options.get("micro_audit_enrichment", {})
     hook = options.get("permission_hook_no_attachment", {})
     fallback = options.get("technical_question_fallback", {})
-    shadow = shadow_intern_signals(session, profile, shadow_options, settings=settings) if shadow_options.get("enabled") else {}
+    if shadow is None:
+        shadow = shadow_intern_signals(session, profile, shadow_options, settings=settings) if shadow_options.get("enabled") else {}
     known_domains = {lead["domain"] for lead in candidates}
     candidates = [*candidates, *(
         {"name": company, "domain": domain, "recipient": inbox, "source": signal["url"]}
         for domain, (signal, inbox, company) in shadow.items()
         if inbox and domain not in known_domains
     )]
+    candidates.sort(key=lambda lead: lead["domain"] not in shadow)
     prior = {entry["url"]: entry for entry in history}
     standard = {card["job_url"] for card in standard_cards}
     blocked = {(entry.get("draft") or {}).get("recipient") for entry in history
@@ -77,11 +79,12 @@ def upgrade_cards(session, settings, profile, candidates, matches, history, stan
             mode = (existing.get("draft") or {}).get("outreach_mode")
             if mode not in MODES:
                 continue
+        elif domain in shadow and shadow_budget:
+            mode, signal = "shadow_intern", shadow[domain][0]
+            recipient, source = contact.get("email", recipient), contact.get("source", source)
         elif signal and micro_options.get("enabled"):
             mode = "micro_audit"
             recipient, source = contact.get("email", recipient), contact.get("source", source)
-        elif domain in shadow and shadow_budget:
-            mode, signal = "shadow_intern", shadow[domain][0]
         else:
             continue
         if (selected in selected_urls or (mode == "shadow_intern" and not shadow_options.get("enabled"))

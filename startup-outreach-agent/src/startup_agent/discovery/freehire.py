@@ -41,6 +41,17 @@ def https_url(value):
     return ""
 
 
+def freehire_apply_url(row):
+    original = https_url(row.get("url") or row.get("source_url"))
+    if original:
+        return original
+    # The keyless API documents this employer redirect for personal use.
+    public_link = https_url(row.get("apply_url"))
+    if public_link and urlsplit(public_link).hostname == "freehire.me":
+        return public_link
+    return ""
+
+
 class FreehireDiscoverySource(BaseDiscoverySource):
     def __init__(self, employers, cache_path, options, http_client=None, *, known_boards=()):
         super().__init__(name="freehire", enabled=True)
@@ -49,7 +60,7 @@ class FreehireDiscoverySource(BaseDiscoverySource):
         self.options = options
         self.known_boards = {(board["platform"], board["board_token"]): board["website"]
                              for board in known_boards}
-        self.http_client = http_client or HttpClient(timeout=10, max_retries=2, public_only=True)
+        self.http_client = http_client or HttpClient(timeout=10, max_retries=0, rate_limit_delay=0.6, public_only=True)
         self.fetched_count = 0
         self.rejections = Counter()
 
@@ -78,7 +89,7 @@ class FreehireDiscoverySource(BaseDiscoverySource):
         lookups = max(0, min(12, int(self.options.get("company_lookups", 8))))
         limit = max(1, min(25, int(self.options.get("page_size", 25))))
         pages = max(1, min(2, int(self.options.get("max_pages_per_query", 2))))
-        for scope in ({"countries": "in", "seniority": "intern,junior"},
+        for scope in ({"countries": "in", "seniority": "intern"},
                       {"regions": "global", "work_mode": "remote", "seniority": "intern"}):
             filters = {**scope, "category": CATEGORIES}
             for name, values in filters.items():
@@ -102,7 +113,7 @@ class FreehireDiscoverySource(BaseDiscoverySource):
                         continue
                     title, name, slug = (str(row.get(key) or "").strip()
                                          for key in ("title", "company", "public_slug"))
-                    url = https_url(row.get("url"))
+                    url = freehire_apply_url(row)
                     if not (url and name and SLUG.fullmatch(slug) and EARLY.search(title) and _is_target_role(title)):
                         self.rejections["Missing posting identity or technical early-career title"] += 1
                         continue
@@ -126,6 +137,10 @@ class FreehireDiscoverySource(BaseDiscoverySource):
                             website = self.known_boards.get((board["platform"], board["board_token"]), "")
                     if not website and DOMAIN_NAME.fullmatch(name):
                         website = "https://" + name.lower()
+                    if not website:
+                        known = self.employers.get(normalize_name(name))
+                        if known:
+                            website = https_url("https://" + known[0])
                     if not website and SLUG.fullmatch(company_slug):
                         if company_slug not in resolved_companies and lookups:
                             lookups -= 1
@@ -141,10 +156,6 @@ class FreehireDiscoverySource(BaseDiscoverySource):
                             except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
                                 resolved_companies[company_slug] = ""
                         website = resolved_companies.get(company_slug, "")
-                    if not website:
-                        known = self.employers.get(normalize_name(name))
-                        if known:
-                            website = https_url("https://" + known[0])
                     if not website or _is_indirect_company_url(website):
                         self.rejections["Unresolved employer domain"] += 1
                         unresolved[slug] = {"company": name, "company_slug": company_slug, "url": url}

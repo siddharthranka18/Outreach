@@ -350,6 +350,8 @@ function verifiedShortlist(event) {
       !Array.isArray(batch.cards) || batch.cards.length > 100 ||
       batch.cards.some(card => typeof card?.text !== 'string' || !card.text || card.text.length > 4000 ||
         typeof card.job_url !== 'string' || !/^https?:\/\/\S+$/i.test(card.job_url) ||
+        (card.stretch !== undefined && (card.stretch !== true || card.draft || card.review_only)) ||
+        (card.review_only !== undefined && (card.review_only !== true || card.draft)) ||
         (card.canonical_job_key !== undefined && (card.draft || !/^[a-f0-9]{24}$/.test(card.canonical_job_key))) ||
         (card.alias_urls !== undefined && (!Array.isArray(card.alias_urls) || card.alias_urls.length > 20 ||
           card.alias_urls.some(url => typeof url !== 'string' || !/^https?:\/\/\S+$/i.test(url)))) ||
@@ -735,6 +737,8 @@ function publishHostedCards(batch) {
   SpreadsheetApp.flush();
   let sent = 0;
   let sentJobs = 0;
+  let deliveredStrict = 0;
+  let deliveredStretch = 0;
   let sentEnquiries = 0;
   let sentUpgrades = 0;
   let resume;
@@ -749,8 +753,14 @@ function publishHostedCards(batch) {
     if (keyIdentity) seen.add(keyIdentity);
     const matches = [...(byUrl.get(identity) || []), ...(byKey.get(card.canonical_job_key) || []),
       ...(card.alias_urls || []).flatMap(url => byUrl.get(hostedJobIdentity(url)) || [])];
-    if (matches.some(row => ['skipped', 'applied'].includes(row.values[2]) ||
-        String(row.values[5]) === batch.run_id)) continue;
+    const strict = !card.draft && !card.review_only && !card.stretch;
+    if (matches.some(row => String(row.values[5]) === batch.run_id)) {
+      if (strict) deliveredStrict++;
+      if (card.stretch) deliveredStretch++;
+      continue;
+    }
+    if (matches.some(row => ['skipped', 'applied'].includes(row.values[2]))) continue;
+    if (card.stretch && deliveredStrict + deliveredStretch >= 10) continue;
     if (card.draft && (
       matches.some(row => row.values[3] && row.values[3] !== 'pending') ||
       rows.some(row => ['sent', 'sending', 'uncertain', 'replied'].includes(row[3]) &&
@@ -788,13 +798,15 @@ function publishHostedCards(batch) {
       link_preview_options: {is_disabled: true},
       reply_markup: {inline_keyboard: [[
         {text: 'Skip', callback_data: `hosted-job:skip:${key}`},
-        {text: 'Mark Applied', callback_data: `hosted-job:applied:${key}`},
+        {text: card.stretch ? 'Mark Pitched' : 'Mark Applied', callback_data: `hosted-job:applied:${key}`},
       ]]},
     });
     sheet.getRange(rowNumber, 6).setValue(batch.run_id);
     SpreadsheetApp.flush();
     sent++;
     sentJobs++;
+    if (strict) deliveredStrict++;
+    if (card.stretch) deliveredStretch++;
   }
   if (sentEnquiries && !sentJobs && batch.cards.some(card => !card.draft)) {
     telegram(config, 'sendMessage', {
@@ -838,7 +850,7 @@ function doPost(event) {
           sent_at_iso: row[TRACK.sentAt - 1] || '',
           soft_entry_eligible: row[TRACK.soft - 1] === true,
         }));
-        result = {ok: true, entries,
+        result = {ok: true, entries, stretch_backfill_ready: true,
           outreach_upgrades_ready: PropertiesService.getScriptProperties().getProperty(UPGRADE_READY) === '1'};
       } else {
         result = {ok: true, sent: publishHostedCards(batch)};

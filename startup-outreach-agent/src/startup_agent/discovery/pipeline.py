@@ -456,13 +456,23 @@ class DiscoveryPipeline:
 
         def hydrate(session: Session) -> None:
             repository = CompanyRepository(session)
+            sizes_by_domain = {}
+            for website, count in session.execute(
+                select(CompanyModel.normalized_website, CompanyModel.employee_count)
+                .where(CompanyModel.employee_count.is_not(None)).order_by(CompanyModel.last_verified_at.desc(), CompanyModel.id)
+            ):
+                if website and count and not _is_indirect_company_url(website):
+                    sizes_by_domain.setdefault(website.split("/", 1)[0], count)
             for company in unknown_companies:
                 domain = company.normalized_website.split("/", 1)[0]
                 evidence = self.size_evidence.get(domain)
                 if evidence and evidence.get("employee_count"):
                     company.employee_count = evidence["employee_count"]
                     continue
-                existing = repository.get_company_by_website(company.website)
+                if domain in sizes_by_domain:
+                    company.employee_count = sizes_by_domain[domain]
+                    continue
+                existing = None
                 if not existing and domain in {
                     "jobs.lever.co", "jobs.ashbyhq.com", "boards.greenhouse.io",
                     "job-boards.greenhouse.io",

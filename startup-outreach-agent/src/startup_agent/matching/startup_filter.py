@@ -4,6 +4,20 @@ from dataclasses import dataclass
 from enum import Enum
 import re
 from typing import Optional
+from urllib.parse import urlsplit
+
+
+def early_funding_size_unknown(company):
+    """Recognize sourced early funding for review without inferring headcount."""
+    if company.employee_count or not company.funding_stage:
+        return False
+    host = (urlsplit(company.source_url or "").hostname or "").removeprefix("www.")
+    if host not in {"ycombinator.com", "bharat.digital", "inc42.com", "yourstory.com"} and not (
+        company.source_name.startswith("vc_") and host
+    ):
+        return False
+    return bool(re.fullmatch(r"(?:pre[- ]?seed|seed)(?: round)?(?: \([A-Z]\d{2}\))?",
+                             company.funding_stage.strip(), re.I))
 
 
 class StartupEligibilityStatus(str, Enum):

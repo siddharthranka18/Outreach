@@ -42,7 +42,8 @@ def shadow_intern_signals(session, profile, options, *, settings=None):
             or (settings.career_ops("title_miss_rescue") and job.rescued_by_content)
         ):
             continue
-        if size_filter.evaluate(company.employee_count).status != StartupEligibilityStatus.ELIGIBLE:
+        size = size_filter.evaluate(company.employee_count)
+        if size.status != StartupEligibilityStatus.ELIGIBLE or (size.estimated_min_employees or 0) < 2:
             continue
         domain = normalize_website(company.website).split("/", 1)[0]
         if not domain or domain in signals or not job.job_url.startswith("https://"):
