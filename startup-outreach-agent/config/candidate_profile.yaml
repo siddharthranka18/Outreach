@@ -71,7 +71,7 @@ candidate:
   projects:
     - title: "SehatSaathi"
       outreach_roles: ["ai"]
-      description: "Voice-enabled AI medical triage assistant using FastAPI, React, Groq LLaMA 3.3, and Hybrid RAG (Qdrant, BM25, RRF, CrossEncoder reranking)."
+      description: "Voice-enabled AI medical triage assistant using FastAPI, React, and Groq LLaMA 3.3. Built an advanced hybrid RAG pipeline with Qdrant vector search, BM25 keyword retrieval, reciprocal rank fusion, and cross-encoder reranking."
       technologies: ["FastAPI", "React", "Groq LLaMA", "RAG", "Qdrant", "Docker", "Python"]
     - title: "Smart Airport Ride Pooling Backend"
       outreach_roles: ["backend"]

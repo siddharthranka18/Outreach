@@ -6,6 +6,12 @@ const WEBHOOK_KEY = 'OUTREACH_TELEGRAM_WEBHOOK_SECRET';
 const WEBHOOK_UPDATE_KEY = 'OUTREACH_TELEGRAM_LAST_UPDATE';
 const UPGRADE_READY = 'OUTREACH_UPGRADES_READY_V1';
 const FOLLOWUP_POLICY = 'OUTREACH_FOLLOWUP_POLICY_V1';
+const FOUR_DAY_FOLLOWUPS = 'OUTREACH_FOUR_DAY_FOLLOWUPS';
+const FOUR_DAY_BUDGET = 'OUTREACH_FOUR_DAY_FOLLOWUP_BUDGET';
+const FOUR_DAY_CURSOR = 'OUTREACH_FOUR_DAY_FOLLOWUP_CURSOR';
+const FOLLOWUP_AGE_MS = 96 * 60 * 60 * 1000;
+const AGENCY_REGEX = /\b(recruit|recruiters?|recruitments?|staffing|manpower|consultancy|consulting|placements?|headhunt(?:ing)?|talent\s+acquisition|hr\s+solutions)\b/i;
+const AGENCY_DOMAIN_SUFFIX = /(?:recruiters?|recruitments?|staffing|manpower|consultancy|consulting|placements?|headhunt(?:ing)?|talentacquisition|hrsolutions)$/i;
 const UPGRADE_LABELS = {shadow_intern: 'Shadow Intern', micro_audit: 'Micro-Audit', technical_question: 'Tech Question'};
 const TRACK = {mode: 8, thread: 9, sentAt: 10, count: 11, state: 12, soft: 13};
 
@@ -137,10 +143,12 @@ function pollTelegram(reviewEnabled) {
 function handleTelegramUpdate(config, update, reviewEnabled, acknowledged = false) {
   const callback = update.callback_query;
   const data = callback?.data || '';
-  if (data.startsWith('hosted-test:') || (reviewEnabled && /^hosted-(job|mail|bump):/.test(data))) {
+  if (data.startsWith('hosted-test:') || (reviewEnabled && /^(?:hosted-(?:job|mail|bump):|fu_(?:approve|edit|skip):)/.test(data))) {
     let feedback;
     try {
-      if (data.startsWith('hosted-bump:')) {
+      if (data.startsWith('fu_')) {
+        feedback = handleFourDayFollowupAction(config, callback);
+      } else if (data.startsWith('hosted-bump:')) {
         feedback = handleFollowupAction(config, callback);
       } else if (data.startsWith('hosted-mail:')) {
         feedback = handleHostedMail(config, callback);
@@ -163,7 +171,9 @@ function handleTelegramUpdate(config, update, reviewEnabled, acknowledged = fals
       }
     }
   } else if (reviewEnabled && update.message) {
-    if (!handleFollowupEdit(config, update.message)) handleHostedMailEdit(config, update.message);
+    if (!handleFourDayFollowupEdit(config, update.message) && !handleFollowupEdit(config, update.message)) {
+      handleHostedMailEdit(config, update.message);
+    }
   }
 }
 
@@ -520,6 +530,7 @@ function validFollowupPolicy(policy) {
 }
 
 function currentFollowupPolicy(config) {
+  if (config.properties.getProperty(FOUR_DAY_FOLLOWUPS) === '1') return null;
   if (config.properties.getProperty(UPGRADE_READY) !== '1') return null;
   const policy = JSON.parse(config.properties.getProperty(FOLLOWUP_POLICY) || 'null');
   return validFollowupPolicy(policy) && policy.enabled ? policy : null;
@@ -530,7 +541,8 @@ function installOutreachUpgrades() {
   GmailApp.getAliases(); // Request Gmail authorization before advertising support to the VM.
   const {sheet} = hostedHistory();
   ensureTrackingColumns(sheet);
-  if (!ScriptApp.getProjectTriggers().some(trigger => trigger.getHandlerFunction() === 'checkAndQueueFollowUps')) {
+  if (config.properties.getProperty(FOUR_DAY_FOLLOWUPS) !== '1' &&
+      !ScriptApp.getProjectTriggers().some(trigger => trigger.getHandlerFunction() === 'checkAndQueueFollowUps')) {
     ScriptApp.newTrigger('checkAndQueueFollowUps').timeBased()
       .everyDays(1).atHour(11).inTimezone('Asia/Kolkata').create();
   }
@@ -718,6 +730,332 @@ function handleFollowupEdit(config, message) {
   return true;
 }
 
+function fourDayFollowupHistory(append = false) {
+  const {sheet, rows} = hostedHistory();
+  const readHeader = () => sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+  let header = readHeader();
+  if (append && !header.slice(TRACK.mode - 1, TRACK.soft).some(Boolean)) {
+    ensureTrackingColumns(sheet);
+    header = readHeader();
+  }
+  const fields = ['gmail_thread_id', 'followup_status', 'followup_sent_at', 'followup_draft_text'];
+  const missing = fields.filter(field => !header.includes(field));
+  if (append && missing.length) {
+    const start = Math.max(header.length, TRACK.soft);
+    if (start + missing.length > sheet.getMaxColumns()) {
+      sheet.insertColumnsAfter(sheet.getMaxColumns(), start + missing.length - sheet.getMaxColumns());
+    }
+    sheet.getRange(1, start + 1, 1, missing.length).setValues([missing]);
+    header = readHeader();
+  }
+  const columns = Object.fromEntries([...fields, 'gmail_status', 'draft_json'].map(field => [field, header.indexOf(field) + 1]));
+  if (Object.values(columns).some(column => column === 0)) throw new Error('Run installFourDayFollowups first.');
+  return {sheet, rows, columns};
+}
+
+function installFourDayFollowups() {
+  const config = settings();
+  GmailApp.getAliases();
+  const lock = LockService.getScriptLock();
+  lock.waitLock(5000);
+  try {
+    fourDayFollowupHistory(true);
+    const triggers = ScriptApp.getProjectTriggers();
+    if (!triggers.some(trigger => trigger.getHandlerFunction() === 'queueRetroactiveFollowups')) {
+      ScriptApp.newTrigger('queueRetroactiveFollowups').timeBased()
+        .everyDays(1).atHour(11).inTimezone('Asia/Kolkata').create();
+    }
+    config.properties.setProperty(FOUR_DAY_FOLLOWUPS, '1');
+    for (const trigger of triggers) {
+      if (trigger.getHandlerFunction() === 'checkAndQueueFollowUps') ScriptApp.deleteTrigger(trigger);
+    }
+    console.log('Four-day reviews scheduled daily between 11 AM and noon IST.');
+  } finally {
+    SpreadsheetApp.flush();
+    lock.releaseLock();
+  }
+}
+
+function followupAddresses(value) {
+  return String(value || '').toLowerCase().match(/[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,}/g) || [];
+}
+
+function fourDayContact(row, columns) {
+  const draft = JSON.parse(row[columns.draft_json - 1] || '{}');
+  const recipient = String(draft.recipient || '').trim().toLowerCase();
+  if (!/^[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,}$/.test(recipient) || !draft.subject) return null;
+  const domain = recipient.split('@')[1];
+  const greeting = /^(?:hi|hello|dear) +([^\r\n,]+?)(?: +(?:hiring +)?team)?[,!]/i.exec(draft.body || '');
+  const company = String(draft.company_name || draft.company || greeting?.[1] || domain).trim();
+  const labels = domain.split('.');
+  labels.pop();
+  if (labels.length > 1 && ['co', 'com', 'org', 'net'].includes(labels.at(-1))) labels.pop();
+  const agency = AGENCY_REGEX.test(company.replace(/[^\p{L}\p{N}]+/gu, ' ')) ||
+    labels.some(label => AGENCY_REGEX.test(label.replace(/-/g, ' ')) || AGENCY_DOMAIN_SUFFIX.test(label));
+  return {recipient, company, agency, draft};
+}
+
+function fourDayFollowupBody(contact) {
+  const name = contact.company.split(/\s+/).slice(0, 5).join(' ');
+  const ai = /\b(ai|llm|rag|machine learning|ml|agents?|nlp|vector)\b/i
+    .test(`${contact.draft.subject}\n${contact.draft.body || ''}`);
+  const proof = ai
+    ? 'I built SehatSaathi with advanced hybrid RAG in FastAPI, combining vector search, BM25, and reranking. I also built a Node.js Notification Engine.'
+    : 'I built the Smart Airport Ride Pooling Backend with optimistic locking, a Node.js Notification Engine, and KarigarFlow for workshop inventory.';
+  return `Hi ${name} team,\n\n${proof} My code is at github.com/siddharthranka18.\n\nWould a small 48-hour test task help you decide if I’m a fit for a software internship?\n\n— Siddharth`;
+}
+
+function outboundFollowupMessage(thread, contact, ownerAddresses) {
+  if (!thread) return null;
+  thread.refresh();
+  const original = thread.getMessages()[0];
+  const normalized = value => String(value || '').trim().replace(/\s+/g, ' ');
+  if (!original || original.isDraft() || !followupAddresses(original.getFrom()).some(address => ownerAddresses.has(address)) ||
+      !followupAddresses(original.getTo()).includes(contact.recipient) ||
+      [...followupAddresses(original.getTo()), ...followupAddresses(original.getCc()), ...followupAddresses(original.getBcc())]
+        .some(address => address !== contact.recipient) ||
+      normalized(original.getSubject()).toLowerCase() !== normalized(contact.draft.subject).toLowerCase() ||
+      (contact.draft.body && normalized(original.getPlainBody()) !== normalized(contact.draft.body))) return null;
+  return original;
+}
+
+function findFourDayFollowupThread(threadId, contact, ownerAddresses) {
+  const threads = threadId ? [GmailApp.getThreadById(String(threadId))]
+    : GmailApp.search(`in:sent to:${contact.recipient}`, 0, 3);
+  const matches = threads.flatMap(thread => {
+    const original = outboundFollowupMessage(thread, contact, ownerAddresses);
+    return original ? [{thread, original}] : [];
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
+
+function fourDayFollowupToken(threadId, body) {
+  return jobKey(JSON.stringify([threadId, body])).slice(0, 16);
+}
+
+function sendFourDayFollowupCard(config, url, contact, threadId, body) {
+  const key = jobKey(url);
+  const id = `${key}:${fourDayFollowupToken(threadId, body)}`;
+  telegram(config, 'sendMessage', {
+    chat_id: config.chatId,
+    text: `[Follow-Up • 4+ Days • In-Thread • No PDF]\nTo: ${contact.recipient}\nOriginal subject: ${contact.draft.subject}\n\n${body}`,
+    link_preview_options: {is_disabled: true},
+    reply_markup: {inline_keyboard: [[
+      {text: 'Approve Follow-Up', callback_data: `fu_approve:${id}`},
+      {text: 'Edit', callback_data: `fu_edit:${id}`},
+      {text: 'Skip', callback_data: `fu_skip:${id}`},
+    ]]},
+  });
+}
+
+function previousFollowup(row) {
+  let prior;
+  try {
+    prior = JSON.parse(row[TRACK.state - 1] || '{}');
+  } catch (_) {
+    return {status: 'skipped'};
+  }
+  if (Number(row[TRACK.count - 1] || 0) > 0 || prior?.lastSent) {
+    return {status: 'sent', sentAt: prior?.lastSent};
+  }
+  if (['stopped', 'sending', 'uncertain'].includes(prior?.status)) return {status: 'skipped'};
+  return {};
+}
+
+function queueRetroactiveFollowups() {
+  const config = settings();
+  if (config.properties.getProperty(FOUR_DAY_FOLLOWUPS) !== '1') throw new Error('Run installFourDayFollowups first.');
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return 0;
+  try {
+    const {sheet, rows, columns} = fourDayFollowupHistory();
+    const today = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd');
+    const budget = JSON.parse(config.properties.getProperty(FOUR_DAY_BUDGET) || '{}');
+    let used = budget.day === today ? Number(budget.used) : 0;
+    const owners = new Set([Session.getEffectiveUser().getEmail(), ...GmailApp.getAliases()].flatMap(followupAddresses));
+    const handledThreads = new Set(rows.filter(row => row[columns.followup_status - 1] || previousFollowup(row).status)
+      .map(row => String(row[columns.gmail_thread_id - 1] || '')).filter(Boolean));
+    const start = Number(config.properties.getProperty(FOUR_DAY_CURSOR) || 0) % (rows.length || 1);
+    let visited = 0, checked = 0, queued = 0;
+    while (visited < rows.length && used < 8 && checked < 30) {
+      const index = (start + visited++) % rows.length;
+      const row = rows[index], number = index + 2;
+      if (!row[1] || row[columns.gmail_status - 1] !== 'sent' || row[columns.followup_status - 1]) continue;
+      const status = sheet.getRange(number, columns.followup_status);
+      try {
+        const contact = fourDayContact(row, columns);
+        if (!contact || owners.has(contact.recipient)) continue;
+        if (contact.agency) {
+          status.setValue('excluded_agency');
+          continue;
+        }
+        const prior = previousFollowup(row);
+        if (prior.status) {
+          if (prior.sentAt) sheet.getRange(number, columns.followup_sent_at).setValue(prior.sentAt);
+          status.setValue(prior.status);
+          continue;
+        }
+        checked++;
+        const match = findFourDayFollowupThread(row[columns.gmail_thread_id - 1], contact, owners);
+        if (!match || !(Date.now() - match.original.getDate().getTime() >= FOLLOWUP_AGE_MS)) continue;
+        const threadId = match.thread.getId();
+        const messageCount = match.thread.getMessageCount();
+        sheet.getRange(number, columns.gmail_thread_id).setValue(threadId);
+        if (messageCount > 1) {
+          status.setValue('replied');
+          continue;
+        }
+        if (messageCount !== 1 || handledThreads.has(threadId)) continue;
+        const body = fourDayFollowupBody(contact);
+        sheet.getRange(number, columns.followup_draft_text).setValue(body);
+        status.setValue('pending');
+        config.properties.setProperty(FOUR_DAY_BUDGET, JSON.stringify({day: today, used: ++used}));
+        SpreadsheetApp.flush();
+        try {
+          sendFourDayFollowupCard(config, row[1], contact, threadId, body);
+        } catch (error) {
+          status.setValue('');
+          throw error;
+        }
+        handledThreads.add(threadId);
+        queued++;
+      } catch (_) {
+        console.warn('Could not review one four-day follow-up.');
+      }
+    }
+    config.properties.setProperty(FOUR_DAY_CURSOR, String((start + visited) % (rows.length || 1)));
+    console.log(`Queued ${queued} four-day follow-up review card(s).`);
+    return queued;
+  } finally {
+    SpreadsheetApp.flush();
+    lock.releaseLock();
+  }
+}
+
+function currentFourDayFollowup(config, key, token) {
+  if (config.properties.getProperty(FOUR_DAY_FOLLOWUPS) !== '1') throw new Error('Four-day follow-ups are disabled.');
+  const {sheet, rows, columns} = fourDayFollowupHistory();
+  const index = rows.findIndex(row => row[1] && jobKey(row[1]) === key &&
+    row[columns.gmail_status - 1] === 'sent' && row[columns.followup_status - 1] === 'pending' &&
+    fourDayFollowupToken(row[columns.gmail_thread_id - 1], row[columns.followup_draft_text - 1]) === token);
+  if (index < 0) throw new Error('This follow-up is no longer current. Use the latest card.');
+  const row = rows[index];
+  const contact = fourDayContact(row, columns);
+  if (!contact) throw new Error('The original outreach record is unavailable.');
+  return {sheet, columns, url: row[1], number: index + 2, contact,
+    threadId: row[columns.gmail_thread_id - 1], body: row[columns.followup_draft_text - 1]};
+}
+
+function approveFourDayFollowup(pending) {
+  const {sheet, columns, number, contact, threadId, body} = pending;
+  const status = sheet.getRange(number, columns.followup_status);
+  const setStatus = value => {
+    status.setValue(value);
+    SpreadsheetApp.flush();
+  };
+  if (contact.agency) {
+    setStatus('excluded_agency');
+    return 'Follow-up skipped for a recruitment or staffing agency.';
+  }
+  const owners = new Set([Session.getEffectiveUser().getEmail(), ...GmailApp.getAliases()].flatMap(followupAddresses));
+  const match = findFourDayFollowupThread(threadId, contact, owners);
+  if (!match || owners.has(contact.recipient) ||
+      !(Date.now() - match.original.getDate().getTime() >= FOLLOWUP_AGE_MS)) {
+    return 'The original sent email could not be verified.';
+  }
+  const {thread, original} = match;
+  if (thread.getMessageCount() !== 1) {
+    setStatus('replied');
+    return 'This thread already has another message. Follow-up stopped.';
+  }
+  // The original sender is us. Reply-all reaches the employer in the same thread.
+  const reply = original.createDraftReplyAll(body);
+  const message = reply.getMessage();
+  const addresses = [message.getTo(), message.getCc(), message.getBcc()].flatMap(followupAddresses);
+  thread.refresh();
+  const otherMessages = thread.getMessages().filter(item => item.getId() !== message.getId());
+  if (otherMessages.length !== 1 || otherMessages[0].getId() !== original.getId()) {
+    reply.deleteDraft();
+    setStatus('replied');
+    return 'A new message arrived in this thread. Follow-up stopped.';
+  }
+  if (message.getThread().getId() !== thread.getId() || !addresses.includes(contact.recipient) ||
+      addresses.some(address => address !== contact.recipient && !owners.has(address))) {
+    reply.deleteDraft();
+    return 'Gmail could not address a reply to the original recipient.';
+  }
+  // Persist a terminal state before sending so an interrupted attempt cannot replay.
+  setStatus('skipped');
+  try {
+    reply.send();
+    sheet.getRange(number, columns.followup_sent_at).setValue(new Date().toISOString());
+    setStatus('sent');
+    return 'Gmail accepted your follow-up in the original thread.';
+  } catch (_) {
+    return 'Follow-up delivery is uncertain. Check Gmail Sent.';
+  }
+}
+
+function handleFourDayFollowupAction(config, callback) {
+  const chat = callback.message?.chat;
+  if (chat?.type !== 'private' || String(chat.id) !== config.chatId ||
+      String(callback.from?.id) !== config.chatId) return null;
+  const action = /^fu_(approve|edit|skip):([a-f0-9]{24}):([a-f0-9]{16})$/.exec(callback.data);
+  if (!action) return 'Invalid follow-up action.';
+  const [, mode, key, token] = action;
+  let pending;
+  try {
+    pending = currentFourDayFollowup(config, key, token);
+  } catch (error) {
+    return error.message;
+  }
+  if (mode === 'approve') return approveFourDayFollowup(pending);
+  if (mode === 'edit') {
+    telegram(config, 'sendMessage', {
+      chat_id: config.chatId, text: `Edit four-day follow-up ${key}:${token}\nReply with the updated body (up to 90 words).`,
+      reply_markup: {force_reply: true, input_field_placeholder: 'Follow-up body'},
+    });
+    return 'Reply to the edit prompt.';
+  }
+  pending.sheet.getRange(pending.number, pending.columns.followup_status).setValue('skipped');
+  SpreadsheetApp.flush();
+  try {
+    telegram(config, 'editMessageReplyMarkup', {
+      chat_id: config.chatId, message_id: callback.message.message_id, reply_markup: {inline_keyboard: []},
+    });
+  } catch (_) {
+    // Sheet status already prevents any later approval.
+  }
+  return 'Follow-up skipped.';
+}
+
+function handleFourDayFollowupEdit(config, message) {
+  const marker = /^Edit four-day follow-up ([a-f0-9]{24}):([a-f0-9]{16})$/.exec(
+    (message.reply_to_message?.text || '').split('\n')[0]);
+  if (!marker) return false;
+  if (message.chat?.type !== 'private' || String(message.chat.id) !== config.chatId ||
+      String(message.from?.id) !== config.chatId || !message.reply_to_message?.from?.is_bot) return true;
+  try {
+    const pending = currentFourDayFollowup(config, marker[1], marker[2]);
+    const body = (message.text || '').trim();
+    if (!body || body.startsWith('=') || body.length > 3000 || body.split(/\s+/).length > 90) {
+      throw new Error('Reply with a plain-text body of up to 90 words and 3,000 characters.');
+    }
+    pending.sheet.getRange(pending.number, pending.columns.followup_draft_text).setValue(body);
+    SpreadsheetApp.flush();
+    try {
+      sendFourDayFollowupCard(config, pending.url, pending.contact, pending.threadId, body);
+    } catch (error) {
+      pending.sheet.getRange(pending.number, pending.columns.followup_draft_text).setValue(pending.body);
+      SpreadsheetApp.flush();
+      throw error;
+    }
+  } catch (error) {
+    telegram(config, 'sendMessage', {chat_id: config.chatId, text: error.message});
+  }
+  return true;
+}
+
 function publishHostedCards(batch) {
   const config = settings();
   const {sheet, rows} = hostedHistory();
@@ -869,9 +1207,12 @@ function doPost(event) {
           sent_at_iso: row[TRACK.sentAt - 1] || '',
           soft_entry_eligible: row[TRACK.soft - 1] === true,
         }));
+        const properties = PropertiesService.getScriptProperties();
         result = {ok: true, entries, stretch_backfill_ready: true,
-          outreach_upgrades_ready: PropertiesService.getScriptProperties().getProperty(UPGRADE_READY) === '1',
-          first_touch_version: FIRST_TOUCH_VERSION};
+          outreach_upgrades_ready: properties.getProperty(UPGRADE_READY) === '1',
+          first_touch_version: FIRST_TOUCH_VERSION,
+          four_day_followups_supported: true,
+          four_day_followups_enabled: properties.getProperty(FOUR_DAY_FOLLOWUPS) === '1'};
       } else {
         result = {ok: true, sent: publishHostedCards(batch)};
       }

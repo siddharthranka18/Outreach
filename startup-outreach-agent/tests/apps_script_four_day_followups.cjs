@@ -1,0 +1,167 @@
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const now = Date.parse('2026-12-03T06:30:00Z');
+let istDate = '2026-12-03';
+class TestDate extends Date {
+  constructor(...args) { super(...(args.length ? args : [now])); }
+  static now() { return now; }
+}
+const header = ['local_job_id', 'job_url', 'job_status', 'gmail_status', 'draft_json',
+  'last_delivery_run', 'canonical_job_key', 'outreach_mode', 'gmail_thread_id', 'sent_at_iso',
+  'followup_count', 'followup_state_json', 'soft_entry_eligible', 'custom_notes'];
+const rows = [];
+const sheet = {
+  getLastColumn: () => header.length,
+  getMaxColumns: () => 26,
+  getRange(number, column, width = 1, length = 1) {
+    const row = number === 1 ? header : rows[number - 2];
+    return {
+      getValues: () => [row.slice(column - 1, column - 1 + length)],
+      setValue: value => { row[column - 1] = value; },
+      setValues: ([values]) => values.forEach((value, i) => { row[column - 1 + i] = value; }),
+    };
+  },
+};
+const values = new Map();
+const properties = {
+  getProperty: key => values.get(key),
+  setProperty: (key, value) => values.set(key, value),
+};
+const legacyTrigger = {getHandlerFunction: () => 'checkAndQueueFollowUps'};
+const triggers = [legacyTrigger];
+const builder = {
+  timeBased: () => builder,
+  everyDays: days => { assert.equal(days, 1); return builder; },
+  atHour: hour => { assert.equal(hour, 11); return builder; },
+  inTimezone: zone => { assert.equal(zone, 'Asia/Kolkata'); return builder; },
+  create: () => triggers.push({getHandlerFunction: () => 'queueRetroactiveFollowups'}),
+};
+const threads = new Map();
+const sent = [], cards = [], telegramCalls = [];
+const context = {
+  console, Date: TestDate,
+  SpreadsheetApp: {flush() {}},
+  Utilities: {formatDate: () => istDate},
+  Session: {getEffectiveUser: () => ({getEmail: () => 'owner@example.com'})},
+  LockService: {getScriptLock: () => ({waitLock() {}, tryLock: () => true, releaseLock() {}})},
+  ScriptApp: {
+    getProjectTriggers: () => [...triggers],
+    newTrigger: name => { assert.equal(name, 'queueRetroactiveFollowups'); return builder; },
+    deleteTrigger: trigger => { triggers.splice(triggers.indexOf(trigger), 1); },
+  },
+  GmailApp: {
+    getAliases: () => ['alias@example.com'],
+    getThreadById: id => threads.get(id),
+    search: (query, offset, cap) => {
+      assert.equal(offset, 0);
+      assert.equal(cap, 3);
+      return [...threads.values()].filter(thread => query === `in:sent to:${thread.recipient}`);
+    },
+  },
+};
+vm.createContext(context);
+vm.runInContext(fs.readFileSync('hosting/apps-script/Code.gs', 'utf8'), context);
+const config = {chatId: '1', properties};
+context.settings = () => config;
+context.hostedHistory = () => ({sheet, rows});
+context.jobKey = input => crypto.createHash('sha256').update(input).digest('hex').slice(0, 24);
+context.telegram = (_, method, payload) => {
+  telegramCalls.push({method, ...payload});
+  if (method === 'sendMessage' && payload.text.startsWith('[Follow-Up')) cards.push(payload);
+};
+
+function lead(slug, {hours = 96, messages = 1, subject = 'Backend internship enquiry',
+  stored = false, company = slug, body = `Hi ${company} team,\n\nCould I help with a software internship?`,
+  from = 'alias@example.com', actualSubject = subject, status = 'sent'} = {}) {
+  const recipient = `hello@${slug}.example`;
+  const row = ['', `https://${slug}.example/#outreach-enquiry`, 'open', status,
+    JSON.stringify({recipient, subject, body}), '', '', '', stored ? slug : '', '', '', '', '', 'keep'];
+  rows.push(row);
+  const thread = {recipient, messages, refresh() {}, getId: () => slug, getMessageCount: () => thread.messages,
+    getMessages: () => Array.from({length: thread.messages}, (_, index) =>
+      index ? {getId: () => `other-${index}`} : original)};
+  const original = {
+    isDraft: () => false, getId: () => `message-${slug}`, getFrom: () => from,
+    getTo: () => recipient, getCc: () => '', getBcc: () => '', getDate: () => new Date(now - hours * 3600000),
+    getSubject: () => actualSubject, getPlainBody: () => body,
+    createDraftReplyAll(...args) {
+      assert.equal(args.length, 1);
+      return {getMessage: () => ({getThread: () => thread, getTo: () => recipient, getCc: () => '',
+        getBcc: () => '', getId: () => 'reply-draft'}), send: () => sent.push([slug, args[0]]), deleteDraft() {}};
+    },
+  };
+  threads.set(slug, thread);
+  return {row, thread};
+}
+
+const young = lead('young', {hours: 95.99});
+const saral = lead('saralrecruitments', {company: 'Saral'});
+const agencyByName = lead('apex', {company: 'Apex Staffing Solutions'});
+const ai = lead('ai-company', {subject: 'LLM internship enquiry'});
+const backend = lead('backend-company', {stored: true, hours: 150});
+const replied = lead('replied', {messages: 2});
+const mismatch = lead('unrelated', {actualSubject: 'Networking request'});
+const inbound = lead('inbound', {from: 'stranger@example.com'});
+const legacy = lead('legacy', {stored: true});
+legacy.row[10] = 1;
+legacy.row[11] = JSON.stringify({lastSent: '2026-12-01T05:00:00.000Z'});
+const pending = lead('pending-original', {status: 'pending'});
+for (let i = 0; i < 9; i++) lead(`other${i}`);
+
+context.installFourDayFollowups();
+context.installFourDayFollowups();
+assert.deepEqual(triggers.map(trigger => trigger.getHandlerFunction()), ['queueRetroactiveFollowups']);
+assert.equal(header[8], 'gmail_thread_id');
+assert.equal(header[13], 'custom_notes');
+assert.deepEqual(header.slice(14), ['followup_status', 'followup_sent_at', 'followup_draft_text']);
+assert.equal(context.queueRetroactiveFollowups(), 8);
+assert.equal(context.queueRetroactiveFollowups(), 0);
+assert.equal(saral.row[14], 'excluded_agency');
+assert.equal(agencyByName.row[14], 'excluded_agency');
+assert.equal(replied.row[14], 'replied');
+assert.equal(legacy.row[14], 'sent');
+assert.equal(legacy.row[15], '2026-12-01T05:00:00.000Z');
+for (const untouched of [young, mismatch, inbound, pending]) assert.equal(untouched.row[14], undefined);
+assert.equal(ai.row[8], 'ai-company');
+assert.match(ai.row[16], /SehatSaathi with advanced hybrid RAG/);
+assert.match(backend.row[16], /Smart Airport Ride Pooling Backend.*Notification Engine.*KarigarFlow/);
+assert.equal(sent.length, 0);
+for (const card of cards) {
+  const body = card.text.split('\n\n').slice(1).join('\n\n');
+  assert.ok(body.split(/\s+/).length >= 35 && body.split(/\s+/).length <= 60);
+  assert.match(body, /\?\n\n— Siddharth$/);
+  assert.ok(card.reply_markup.inline_keyboard[0].every(button => Buffer.byteLength(button.callback_data) <= 64));
+}
+
+const chat = {id: 1, type: 'private'}, from = {id: 1};
+const cb = (card, i) => ({data: card.reply_markup.inline_keyboard[0][i].callback_data,
+  message: {chat, message_id: 1}, from});
+context.handleTelegramUpdate(config, {callback_query: cb(cards[0], 1)}, true);
+const editPrompt = telegramCalls.find(call => call.text?.startsWith('Edit four-day follow-up ')).text;
+const revised = 'Would a focused RAG evaluation task over the next two days help?';
+context.handleTelegramUpdate(config, {message: {
+  chat, from, text: revised, reply_to_message: {from: {is_bot: true}, text: editPrompt},
+}}, true);
+assert.equal(ai.row[16], revised);
+assert.match(context.handleFourDayFollowupAction(config, cb(cards[0], 0)), /no longer current/);
+const revisedCard = cards.at(-1);
+assert.equal(context.handleFourDayFollowupAction(config, {...cb(revisedCard, 0), from: {id: 2}}), null);
+assert.match(context.handleFourDayFollowupAction(config, cb(revisedCard, 0)), /original thread/);
+assert.equal(ai.row[14], 'sent');
+assert.equal(ai.row[15], new Date(now).toISOString());
+assert.deepEqual(sent, [['ai-company', revised]]);
+assert.match(context.handleFourDayFollowupAction(config, cb(revisedCard, 0)), /no longer current/);
+
+backend.thread.messages = 2;
+assert.match(context.handleFourDayFollowupAction(config, cb(cards[1], 0)), /already has another message/);
+assert.equal(backend.row[14], 'replied');
+assert.match(context.handleFourDayFollowupAction(config, cb(cards[2], 2)), /skipped/);
+assert.ok(telegramCalls.some(call => call.method === 'editMessageReplyMarkup'));
+assert.equal(sent.length, 1);
+
+istDate = '2026-12-04';
+assert.equal(context.queueRetroactiveFollowups(), 3);
+assert.equal(sent.length, 1);

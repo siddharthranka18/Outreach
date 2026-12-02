@@ -25,11 +25,17 @@ Cold enquiries use reviewed entries in `config/hiring_contacts.yaml` with `accep
 After replacing the script, update the existing web app deployment to a new version. Keep the existing `pollHostedReview` trigger. Old local job and email buttons require the local listener, so use only new hosted cards while the hosted trigger is active.
 ## Optional high-reply outreach
 
-The VM sends the third card stream only when the deployed web app advertises support. To enable it, paste the current `Code.gs` into the existing Apps Script project, save, then run `installOutreachUpgrades` as the Gmail account that owns the web app. Review and grant Gmail access, then update the **existing deployment** to a new version so the `/exec` URL and Telegram webhook continue to work. The installer registers a daily follow-up check during the 11 AM IST window. The next hosted digest syncs the follow-up policy from `config/sources.yaml`.
+The VM sends the third card stream only when the deployed web app advertises support. To enable it, paste the current `Code.gs` into the existing Apps Script project, save, then run `installOutreachUpgrades` as the Gmail account that owns the web app. Review and grant Gmail access, then update the **existing deployment** to a new version so the `/exec` URL and Telegram webhook continue to work.
 
-Existing enquiries use MailApp and the Drive PDF path. New cards display their mode and **No PDF**. The daily checker queues follow-up approvals for new tracked threads only, and approval repeats the recipient and reply checks before sending. Follow-up buttons never send unless explicitly approved in the configured private Telegram chat. If delivery is uncertain, check Gmail Sent before taking further action.
+Set `outreach_upgrades.enabled` to `false` in the VM config to stop drafting upgrades. Run `disableOutreachUpgrades` in Apps Script to pause upgrade approvals.
 
-Set `outreach_upgrades.enabled` to `false` in the VM config to stop drafting upgrades and syncing an enabled follow-up policy. Run `disableOutreachUpgrades` in Apps Script to pause existing upgrade approvals and follow-ups immediately.
+## Four-day follow-up reviews
+
+1. Save the latest [Code.gs](Code.gs) in the existing project. Update the existing web app to a new version through **Deploy → Manage deployments**.
+2. Run `installFourDayFollowups` once from the editor and review any Gmail permission prompt. This adds the missing history headers and creates a daily trigger in the **11 AM–noon IST** window. It replaces the previous follow-up trigger.
+3. Run `queueRetroactiveFollowups` once to review older sent messages immediately. Up to eight cards can be queued per India calendar day. The four-day age is measured from the original Gmail message.
+
+Use **Edit**, **Skip**, or **Approve Follow-Up** in Telegram. Approval rechecks that the conversation still contains only the original sent message, verifies the recipient, and sends a plain-text reply in that thread. If the card reports uncertain delivery, check Gmail Sent before taking further action.
 
 ## Career Ops
 
