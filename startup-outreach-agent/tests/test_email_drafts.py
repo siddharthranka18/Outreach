@@ -43,7 +43,7 @@ def test_gemini_quota_failure_does_not_retry(monkeypatch):
     post.assert_called_once()
 
 
-def test_enquiry_uses_whole_profile_and_adds_resume_note_and_links(monkeypatch):
+def test_enquiry_uses_whole_profile_and_adds_compact_signature(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     profile = CandidateProfile.load()
     route = OutreachRoute(company="Tiny Studio", action="Internship enquiry",
@@ -51,8 +51,9 @@ def test_enquiry_uses_whole_profile_and_adds_resume_note_and_links(monkeypatch):
                           contact="jobs@tiny.example", matching_skills=("React",))
     response = httpx.Response(200, json={"candidates": [{"finishReason": "STOP", "content": {
         "parts": [{"text": json.dumps({"subject": "Internship enquiry", "body":
-            "I'm a CSE student looking for software internships across backend, full-stack and AI work. "
-            "I've worked with Python, Node.js, React and LLM tools. Would your team have a suitable opportunity?"})}]
+            "Tiny Studio builds developer tools. I built SehatSaathi using FastAPI and Qdrant. "
+            "I'm looking for software internships across backend, full-stack and AI work. "
+            "Would a small 48-hour test task be useful?"})}]
     }}]})
     with patch("startup_agent.email_drafts.httpx.post", return_value=response) as post:
         draft = generate_email_draft(route, profile, enquiry_context="We build developer tools.")
@@ -65,10 +66,7 @@ def test_enquiry_uses_whole_profile_and_adds_resume_note_and_links(monkeypatch):
     assert "React.js" in facts["verified_skills"]["frameworks"]
     assert "LangChain" in facts["verified_skills"]["ai_ml"]
     assert "not an application for a specific role" in request["systemInstruction"]["parts"][0]["text"]
-    assert draft.subject == "Software internship enquiry"
-    assert "attached my resume" in draft.body
-    assert draft.body.endswith(
-        "GitHub: https://github.com/siddharthranka18\n"
-        "LinkedIn: https://www.linkedin.com/in/siddharth-ranka/"
-    )
-    assert len(draft.body) < 3000
+    assert {"name", "description", "technologies"} == set(facts["verified_projects"][0])
+    assert "attached my resume" not in draft.body
+    assert draft.body.endswith("— Siddharth\ngithub.com/siddharthranka18")
+    assert len(draft.body.split()) <= 90

@@ -6,8 +6,9 @@ import os
 import time
 from urllib.parse import urlsplit
 
-from startup_agent.email_drafts import DraftFactError, generate_email_draft
+from startup_agent.email_drafts import FIRST_TOUCH_MODES, FIRST_TOUCH_VERSION, DraftFactError, generate_email_draft
 from startup_agent.matching.shadow_intern import shadow_intern_signals
+from startup_agent.matching.startup_filter import is_recruitment_agency
 from startup_agent.routing import OutreachRoute
 from startup_agent.utils.normalizers import normalize_name
 
@@ -29,7 +30,7 @@ def _fallback_due(entry, options):
 
 
 def upgrade_cards(session, settings, profile, candidates, matches, history, standard_cards, *,
-                  preview=False, deadline=None, shadow=None):
+                  preview=False, deadline=None, shadow=None, first_touch_ready=True):
     options = settings.outreach_upgrades
     if not options.get("enabled"):
         return []
@@ -59,7 +60,7 @@ def upgrade_cards(session, settings, profile, candidates, matches, history, stan
         if len(cards) >= budget:
             break
         name, domain = lead["name"], lead["domain"]
-        if domain in matches or normalize_name(name) in matches:
+        if domain in matches or normalize_name(name) in matches or is_recruitment_agency(name, domain):
             continue
         root = f"https://{domain}/#outreach-enquiry"
         if root in standard or prior.get(root + "-form", {}).get("status") in {"applied", "skipped"}:
@@ -87,19 +88,28 @@ def upgrade_cards(session, settings, profile, candidates, matches, history, stan
             recipient, source = contact.get("email", recipient), contact.get("source", source)
         else:
             continue
+        first_touch = mode in FIRST_TOUCH_MODES
+        if first_touch and not first_touch_ready:
+            continue
         if (selected in selected_urls or (mode == "shadow_intern" and not shadow_options.get("enabled"))
                 or (mode == "micro_audit" and not micro_options.get("enabled"))
                 or (mode == "technical_question" and not fallback.get("enabled"))):
             continue
         entry = prior.get(selected)
+        saved = (entry.get("draft") or {}) if entry else {}
         if entry:
-            saved = entry.get("draft") or {}
             if (entry.get("status") in {"applied", "skipped"} or entry.get("delivery") != "pending"
                     or saved.get("outreach_mode") != mode):
                 continue
+        if entry and (not first_touch or saved.get("first_touch_version") == FIRST_TOUCH_VERSION):
             payload = saved
         else:
-            if (not recipient or recipient in blocked or recipient.rsplit("@", 1)[-1] != domain
+            if existing and mode == "shadow_intern" and domain in shadow:
+                signal = shadow[domain][0]
+            if entry:
+                recipient, source = saved.get("recipient"), saved.get("source_url")
+                signal = signal or saved.get("context_signals") or {}
+            if (not recipient or (recipient in blocked and not entry) or recipient.rsplit("@", 1)[-1] != domain
                     or not source or urlsplit(source).scheme != "https" or not signal):
                 continue
             if preview:
@@ -126,6 +136,8 @@ def upgrade_cards(session, settings, profile, candidates, matches, history, stan
             payload = {"recipient": recipient, "source_url": source, "subject": draft.subject,
                        "body": draft.body, "outreach_mode": mode, "attach_resume": False,
                        "context_signals": signal}
+            if first_touch:
+                payload["first_touch_version"] = FIRST_TOUCH_VERSION
             blocked.add(recipient)
             if mode == "shadow_intern":
                 shadow_budget -= 1

@@ -6,7 +6,7 @@ from sqlalchemy import select
 from startup_agent.database.models import CompanyModel, JobModel
 from startup_agent.matching.ranker import OpportunityRanker
 from startup_agent.matching.eligibility import EligibilityStatus
-from startup_agent.matching.startup_filter import StartupEligibilityStatus
+from startup_agent.matching.startup_filter import EXCLUDED_AGENCY, StartupEligibilityStatus, is_recruitment_agency
 from startup_agent.routing import build_outreach_routes
 
 
@@ -35,6 +35,11 @@ def source_funnel(session, settings, *, routes=None):
         row = counts.setdefault(funnel_source(job.source_name), dict(normalized=0, size_known=0, size_eligible=0,
                                                      role_eligible=0, routed=0))
         row["normalized"] += 1
+        if is_recruitment_agency(company.company_name, company.website):
+            row[EXCLUDED_AGENCY] = row.get(EXCLUDED_AGENCY, 0) + 1
+            reasons[EXCLUDED_AGENCY] += 1
+            row.setdefault("rejections", Counter())[EXCLUDED_AGENCY] += 1
+            continue
         size = ranker.startup_filter.evaluate(company.employee_count).status
         row["size_known"] += size != StartupEligibilityStatus.UNKNOWN
         row["size_eligible"] += size == StartupEligibilityStatus.ELIGIBLE
@@ -85,6 +90,7 @@ def source_funnel(session, settings, *, routes=None):
             record=fetched.get(name,{})
             if not isinstance(record,dict):record={"fetched":record}
             record.update({key:row[key] for key in ('normalized','size_known','size_eligible','role_eligible','routed')})
+            record[EXCLUDED_AGENCY] = row.get(EXCLUDED_AGENCY, 0)
             if settings.career_ops_upgrades.get("enabled"):
                 record.update({key: row.get(key, 0) for key in CAREER_OPS_COUNTS})
             fetched[name]=record

@@ -42,7 +42,8 @@ def shadow_intern_signals(session, profile, options, *, settings=None):
             or (settings.career_ops("title_miss_rescue") and job.rescued_by_content)
         ):
             continue
-        size = size_filter.evaluate(company.employee_count)
+        size = size_filter.evaluate(company.employee_count, company_name=company.company_name,
+                                    website=company.website)
         if size.status != StartupEligibilityStatus.ELIGIBLE or (size.estimated_min_employees or 0) < 2:
             continue
         domain = normalize_website(company.website).split("/", 1)[0]

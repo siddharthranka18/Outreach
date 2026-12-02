@@ -44,7 +44,7 @@ assert.equal(rows[0][2], 'open');
 assert.equal(backups.length, 2); // header plus original draft
 assert.equal(backups[1][5], JSON.stringify(original));
 assert.notEqual(context.mailVersion(cards[0].draft, context.resumeAttachment()), oldVersion);
-assert.throws(() => context.currentHostedMail({}, context.jobKey(rows[0][1]), oldVersion), /changed/);
+assert.throws(() => context.currentHostedMail({}, context.jobKey(rows[0][1]), oldVersion), /predates/);
 assert.equal(context.refreshRecentSoftwareEnquiries(), 0); // no repeated cards
 assert.equal(cards.length, 1);
 assert.equal(rows[1][3], 'sent');

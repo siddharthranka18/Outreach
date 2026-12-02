@@ -228,7 +228,8 @@ def build_outreach_routes(session: Session, settings: Settings, *, internship_re
     for company in session.scalars(select(CompanyModel).order_by(CompanyModel.company_name)):
         if any(job.status in {"open", "skipped", "applied"} for job in company.jobs):
             continue
-        if normal_size.evaluate(company.employee_count).status != StartupEligibilityStatus.ELIGIBLE:
+        if normal_size.evaluate(company.employee_count, company_name=company.company_name,
+                                website=company.website).status != StartupEligibilityStatus.ELIGIBLE:
             continue
         url = _public_link(company.careers_url) or _public_link(company.website)
         routes.append(OutreachRoute(company=company.company_name, action="Watchlist", url=url))

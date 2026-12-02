@@ -6,6 +6,37 @@ import re
 from typing import Optional
 from urllib.parse import urlsplit
 
+from startup_agent.database.repositories import _is_indirect_company_url
+
+
+EXCLUDED_AGENCY = "excluded_agency"
+AGENCY_PATTERN = re.compile(
+    r"\b(recruit|recruiters?|recruitments?|staffing|manpower|consultancy|consulting|"
+    r"placements?|headhunt(?:ing)?|talent\s+acquisition|hr\s+solutions)\b", re.I,
+)
+AGENCY_DOMAIN_SUFFIX = re.compile(
+    r"(?:recruiters?|recruitments?|staffing|manpower|consultancy|consulting|placements?|"
+    r"headhunt(?:ing)?|talentacquisition|hrsolutions)$", re.I,
+)
+
+
+def is_recruitment_agency(company_name: str | None, website: str | None) -> bool:
+    name = re.sub(r"[^\w]+|_", " ", company_name or "")
+    if AGENCY_PATTERN.search(name):
+        return True
+    address = (website or "").strip()
+    try:
+        host = urlsplit(address if "://" in address else f"//{address}").hostname or ""
+    except ValueError:
+        return False
+    if _is_indirect_company_url(host):
+        return False
+    labels = host.removeprefix("www.").split(".")
+    if len(labels) > 1:
+        labels = labels[:-2] if len(labels) > 2 and labels[-2] in {"co", "com", "org", "net"} else labels[:-1]
+    return any(AGENCY_PATTERN.search(label.replace("-", " ")) or AGENCY_DOMAIN_SUFFIX.search(label)
+               for label in labels)
+
 
 def early_funding_size_unknown(company):
     """Recognize sourced early funding for review without inferring headcount."""
@@ -65,7 +96,10 @@ class StartupEligibilityFilter:
             return 1, number
         return number, number
 
-    def evaluate(self, employee_count: Optional[str]) -> StartupEligibilityResult:
+    def evaluate(self, employee_count: Optional[str], *, company_name: str | None = None,
+                 website: str | None = None) -> StartupEligibilityResult:
+        if is_recruitment_agency(company_name, website):
+            return StartupEligibilityResult(StartupEligibilityStatus.INELIGIBLE, EXCLUDED_AGENCY)
         minimum, maximum = self._parse_employee_count(employee_count)
 
         if minimum is None:

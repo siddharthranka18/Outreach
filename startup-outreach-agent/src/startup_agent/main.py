@@ -186,6 +186,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         action="store_true",
         help="Print the Telegram-format shortlist locally.",
     )
+    parser.add_argument("--preview-enquiry-drafts", action="store_true",
+                        help="Include up to three Gemini draft examples in --digest-preview.")
     parser.add_argument("--telegram-chat-id", action="store_true", help="List recent private chat IDs.")
     parser.add_argument("--telegram-test", action="store_true", help="Send a one-time Telegram digest.")
     parser.add_argument("--telegram-review", action="store_true", help="Send job cards and listen for Telegram actions.")
@@ -205,6 +207,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     cli_args = argv if argv is not None else []
     args = parser.parse_args(cli_args)
+    if args.preview_enquiry_drafts and not args.digest_preview:
+        parser.error("--preview-enquiry-drafts requires --digest-preview.")
     if args.hosted_enquiries_only and not args.hosted_daily:
         parser.error("--hosted-enquiries-only requires --hosted-daily")
 
@@ -330,7 +334,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             with session_factory() as session:
                 routes = build_outreach_routes(session, settings, internship_review=args.digest_preview)
                 funnel = source_funnel(session, settings, routes=routes) if args.digest_preview else None
-                outreach_preview = preview_outreach_streams(session, settings, routes) if args.digest_preview else ""
+                outreach_preview = preview_outreach_streams(
+                    session, settings, routes, draft_examples=args.preview_enquiry_drafts,
+                ) if args.digest_preview else ""
             if args.email_preview or args.email_llm_preview or args.email_save:
                 openings = [route for route in routes if route.job_id is not None and route.action != "Confirm location"]
                 if not openings:

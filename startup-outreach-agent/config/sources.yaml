@@ -179,7 +179,7 @@ sources:
     type: enquiry_options
     enabled: true
     description: Rotating employer pages and published inboxes for verified small startups.
-    options: {allow_generic_small_inboxes: true, trust_hn_hiring_contacts: true, max_employers: 60, max_new_drafts: 12, gallery_profiles: 12, gallery_max_seconds: 25, max_seconds: 900}
+    options: {allow_generic_small_inboxes: true, trust_hn_hiring_contacts: true, attach_resume_on_first_touch: false, max_employers: 60, max_new_drafts: 12, gallery_profiles: 12, gallery_max_seconds: 25, max_seconds: 900}
   - {name: remoteok, display_name: Remote OK, type: public_jobs_api, enabled: true, url: 'https://remoteok.com/api', description: Explicit India/worldwide technical early-career titles with reviewed employers.}
   - name: freehire
     display_name: Freehire

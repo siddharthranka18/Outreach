@@ -361,6 +361,8 @@ function verifiedShortlist(event) {
   return batch;
 }
 
+const FIRST_TOUCH_VERSION = 1;
+
 function validHostedDraft(draft) {
   return /^[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(draft?.recipient || '') &&
     typeof draft.subject === 'string' && draft.subject.length > 0 && draft.subject.length <= 150 &&
@@ -370,11 +372,17 @@ function validHostedDraft(draft) {
     (draft.outreach_mode === undefined || draft.outreach_mode === 'standard_enquiry' ||
       Object.hasOwn(UPGRADE_LABELS, draft.outreach_mode)) &&
     (draft.attach_resume === undefined || typeof draft.attach_resume === 'boolean') &&
-    ((draft.attach_resume === false) === isUpgradeDraft(draft));
+    (draft.first_touch_version === undefined ||
+      (draft.first_touch_version === FIRST_TOUCH_VERSION && typeof draft.attach_resume === 'boolean')) &&
+    (!isUpgradeDraft(draft) || draft.attach_resume === false);
 }
 
 function isUpgradeDraft(draft) {
   return Object.hasOwn(UPGRADE_LABELS, draft?.outreach_mode);
+}
+
+function isCurrentHostedDraft(draft) {
+  return draft.outreach_mode === 'technical_question' || draft.first_touch_version === FIRST_TOUCH_VERSION;
 }
 
 function mailVersion(draft, resume) {
@@ -386,7 +394,9 @@ function sendHostedMailCard(config, url, draft, resume) {
   const key = jobKey(url);
   const version = mailVersion(draft, resume);
   const headline = isUpgradeDraft(draft) ? `[${UPGRADE_LABELS[draft.outreach_mode]} • No PDF]` : 'Cold internship enquiry';
-  const attachment = resume ? `\nAttachment: ${resume.blob.getName()}` : '';
+  const attachment = resume ? `\nAttachment: ${resume.blob.getName()}` :
+    draft.outreach_mode === 'technical_question' ? '\nAttachment: None' :
+      '\nAttachment: None (plain-text first touch)';
   const technical = /^https:\/\/\S+$/.test(draft.context_signals?.url || '')
     ? `\nTechnical source: ${draft.context_signals.url}` : '';
   telegram(config, 'sendMessage', {
@@ -409,6 +419,7 @@ function currentHostedMail(config, key, version) {
   if (row[2] !== 'open' || row[3] !== 'pending') throw new Error('This draft is no longer pending. Check Gmail Sent.');
   const draft = JSON.parse(row[4]);
   if (!validHostedDraft(draft)) throw new Error('This draft is invalid.');
+  if (!isCurrentHostedDraft(draft)) throw new Error('This draft predates the email update. Use the next review card.');
   if (rows.some(other => ['sent', 'sending', 'uncertain', 'replied'].includes(other[3]) &&
       other[4] && JSON.parse(other[4]).recipient === draft.recipient)) {
     throw new Error('This inbox already has an outreach attempt. Check Gmail Sent.');
@@ -447,18 +458,20 @@ function handleHostedMail(config, callback) {
   status.setValue('sending');
   SpreadsheetApp.flush();
   try {
-    if (pending.draft.attach_resume === false) {
+    if (isUpgradeDraft(pending.draft)) {
       const message = GmailApp.createDraft(pending.draft.recipient, pending.draft.subject, pending.draft.body).send();
       ensureTrackingColumns(pending.sheet);
       pending.sheet.getRange(pending.number, TRACK.mode, 1, 6).setValues([[
         pending.draft.outreach_mode, message.getThread().getId(), new Date().toISOString(),
         0, JSON.stringify({anchor: message.getId()}), false,
       ]]);
-    } else {
+    } else if (pending.draft.attach_resume === true) {
       MailApp.sendEmail({
         to: pending.draft.recipient, subject: pending.draft.subject, body: pending.draft.body,
         attachments: [pending.resume.blob],
       });
+    } else {
+      MailApp.sendEmail(pending.draft.recipient, pending.draft.subject, pending.draft.body);
     }
   } catch (_) {
     status.setValue('uncertain');
@@ -712,7 +725,8 @@ function publishHostedCards(batch) {
   sheet.getRange(1, 7).setValue('canonical_job_key');
   const byUrl = new Map();
   const byKey = new Map();
-  const activeEnquiries = new Set(batch.cards.filter(card => card.draft).map(card => card.job_url));
+  const activeEnquiries = new Set(batch.cards.filter(card => card.draft && isCurrentHostedDraft(card.draft))
+    .map(card => card.job_url));
   const upgradesReady = config.properties?.getProperty(UPGRADE_READY) === '1';
   if (upgradesReady && validFollowupPolicy(batch.outreach_policy)) {
     config.properties.setProperty(FOLLOWUP_POLICY, JSON.stringify(batch.outreach_policy));
@@ -744,6 +758,7 @@ function publishHostedCards(batch) {
   let resume;
   const seen = new Set();
   for (const card of batch.cards) {
+    if (card.draft && !isCurrentHostedDraft(card.draft)) continue;
     const upgrade = isUpgradeDraft(card.draft);
     if (upgrade ? (!upgradesReady || sentUpgrades >= 5) : sent - sentUpgrades >= 30) continue;
     const identity = hostedJobIdentity(card.job_url);
@@ -775,7 +790,11 @@ function publishHostedCards(batch) {
     if (sent) Utilities.sleep(1100);
     if (card.draft) {
       const saved = matches[0]?.values[4] ? JSON.parse(matches[0].values[4]) : null;
-      const draft = saved?.recipient === card.draft.recipient ? {...saved, source_url: card.draft.source_url} : card.draft;
+      const keepEdit = saved?.recipient === card.draft.recipient &&
+        saved.first_touch_version === card.draft.first_touch_version &&
+        saved.outreach_mode === card.draft.outreach_mode;
+      const draft = keepEdit ? {...saved, source_url: card.draft.source_url,
+        attach_resume: card.draft.attach_resume} : card.draft;
       if (!validHostedDraft(draft)) continue;
       if (draft.attach_resume !== false) resume = resume || resumeAttachment(config.fileId);
       if (saved && JSON.stringify(saved) !== JSON.stringify(draft)) {
@@ -851,7 +870,8 @@ function doPost(event) {
           soft_entry_eligible: row[TRACK.soft - 1] === true,
         }));
         result = {ok: true, entries, stretch_backfill_ready: true,
-          outreach_upgrades_ready: PropertiesService.getScriptProperties().getProperty(UPGRADE_READY) === '1'};
+          outreach_upgrades_ready: PropertiesService.getScriptProperties().getProperty(UPGRADE_READY) === '1',
+          first_touch_version: FIRST_TOUCH_VERSION};
       } else {
         result = {ok: true, sent: publishHostedCards(batch)};
       }

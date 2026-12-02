@@ -77,7 +77,10 @@ class OpportunityRanker:
         for job_model, company_model in rows:
             startup_eligibility = company_eligibility_cache.get(company_model.id)
             if startup_eligibility is None:
-                startup_eligibility = self.startup_filter.evaluate(company_model.employee_count)
+                startup_eligibility = self.startup_filter.evaluate(
+                    company_model.employee_count, company_name=company_model.company_name,
+                    website=company_model.website,
+                )
                 company_eligibility_cache[company_model.id] = startup_eligibility
                 if startup_eligibility.status != StartupEligibilityStatus.ELIGIBLE:
                     logger.info(

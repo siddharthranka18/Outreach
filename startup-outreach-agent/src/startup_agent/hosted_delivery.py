@@ -26,9 +26,9 @@ from startup_agent.discovery.gallery_leads import gallery_leads
 from startup_agent.discovery.funding_leads import funded_employers
 from startup_agent.discovery.board_tracking import BoardHealth, remember_boards
 from startup_agent.funnel import source_funnel, format_funnel, format_heartbeat
-from startup_agent.email_drafts import DraftFactError, generate_email_draft
+from startup_agent.email_drafts import FIRST_TOUCH_VERSION, DraftFactError, generate_email_draft
 from startup_agent.matching.profile import CandidateProfile
-from startup_agent.matching.startup_filter import StartupEligibilityFilter, StartupEligibilityStatus
+from startup_agent.matching.startup_filter import StartupEligibilityFilter, StartupEligibilityStatus, is_recruitment_agency
 from startup_agent.models.company import Company
 from startup_agent.routing import HIRING_INBOX, OutreachRoute, build_outreach_routes
 from startup_agent.utils.http_client import HttpClient
@@ -262,8 +262,12 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
     ordered = sorted(leads.items(), key=lambda item: (
         item[0] not in reviewed, not str(item[1].get("source_url", "")).startswith("https://startups.gallery/"),
     ))
+    non_agencies = [(domain, lead) for domain, lead in ordered
+                    if not is_recruitment_agency(lead.get("company_name"), domain)
+                    and not is_recruitment_agency(getattr(stored_companies.get(domain), "company_name", None), domain)]
+    logger.info("excluded_agency: %d employers removed from contact research.", len(ordered) - len(non_agencies))
     eligible = [
-        (domain, lead) for domain, lead in ordered
+        (domain, lead) for domain, lead in non_agencies
         if lead.get("company_name") and lead.get("careers_url")
         and reviewed.get(domain, {}).get("public_board_only") is not True
         and size_filter.evaluate(lead.get("employee_count")).status == StartupEligibilityStatus.ELIGIBLE
@@ -423,6 +427,9 @@ def spreadsheet_enquiry_candidates(session: Session, settings: Settings) -> list
     candidates = {}
     for row in rows:
         domain = row.get("domain", "")
+        if is_recruitment_agency(row.get("company"), domain):
+            logger.info("excluded_agency: skipped spreadsheet employer %s.", domain)
+            continue
         recipient = row.get("recipient", "").strip().lower()
         source = row.get("source", "")
         if not domain or not EMAIL.fullmatch(recipient) or recipient.rsplit("@", 1)[1] != domain:
@@ -443,6 +450,8 @@ def spreadsheet_enquiry_candidates(session: Session, settings: Settings) -> list
 def cold_enquiry_cards(candidates: list[dict], profile: CandidateProfile,
                        companies_with_matches: set[str], history: list[dict], *,
                        max_new_drafts=MAX_NEW_DRAFTS, settings=None, deadline=None) -> list[dict]:
+    enquiry_options = next((s.options for s in settings.sources if s.name == "enquiry_research"), {}) if settings else {}
+    attach_resume = enquiry_options.get("attach_resume_on_first_touch") is True
     saved = {entry["url"]: entry for entry in history}
     blocked_recipients = {
         (entry.get("draft") or {}).get("recipient") for entry in history
@@ -453,6 +462,8 @@ def cold_enquiry_cards(candidates: list[dict], profile: CandidateProfile,
     queued_recipients = set()
     for lead in candidates:
         name, domain, recipient = (lead[key] for key in ("name", "domain", "recipient"))
+        if is_recruitment_agency(name, domain):
+            continue
         if not recipient or normalize_name(name) in companies_with_matches or domain in companies_with_matches:
             continue
         mail_url = f"https://{domain}/#outreach-enquiry"
@@ -466,7 +477,7 @@ def cold_enquiry_cards(candidates: list[dict], profile: CandidateProfile,
                 or (entry.get("draft") or {}).get("outreach_mode") in {"micro_audit", "shadow_intern", "technical_question"}):
             continue
         draft = entry.get("draft") or {}
-        if draft.get("recipient") != recipient:
+        if draft.get("recipient") != recipient or draft.get("first_touch_version") != FIRST_TOUCH_VERSION:
             if not drafts_remaining or (deadline and time.monotonic() >= deadline):
                 continue
             route = OutreachRoute(
@@ -486,14 +497,17 @@ def cold_enquiry_cards(candidates: list[dict], profile: CandidateProfile,
                 continue
             drafts_remaining -= 1
             draft = {"recipient": recipient, "subject": generated.subject, "body": generated.body}
-        cards.append({"job_url": mail_url, "text": text, "draft": {**draft, "source_url": lead["source"]}})
+        cards.append({"job_url": mail_url, "text": text, "draft": {
+            **draft, "source_url": lead["source"], "first_touch_version": FIRST_TOUCH_VERSION,
+            "attach_resume": attach_resume,
+        }})
         queued_recipients.add(recipient)
     return cards
 
 
-def preview_outreach_streams(session: Session, settings: Settings, routes) -> str:
+def preview_outreach_streams(session: Session, settings: Settings, routes, *, draft_examples=False) -> str:
     options = settings.outreach_upgrades
-    if not options.get("enabled"):
+    if not options.get("enabled") and not draft_examples:
         return ""
     profile_path = settings.config_dir / "candidate_profile.yaml"
     profile = CandidateProfile.load(profile_path if profile_path.is_file() else None)
@@ -508,7 +522,8 @@ def preview_outreach_streams(session: Session, settings: Settings, routes) -> st
         except (ValueError, KeyError, TypeError):
             continue
     candidates = [lead for lead in leads.values()
-                  if lead.get("recipient") and lead["domain"] not in matches and normalize_name(lead["name"]) not in matches]
+                  if lead.get("recipient") and lead["domain"] not in matches and normalize_name(lead["name"]) not in matches
+                  and not is_recruitment_agency(lead["name"], lead["domain"])]
     standard = [{"job_url": f"https://{lead['domain']}/#outreach-enquiry",
                  "draft": {"recipient": lead["recipient"]}} for lead in candidates[:MAX_NEW_DRAFTS]]
     upgrades = upgrade_cards(session, settings, profile, candidates, matches, [], standard, preview=True)
@@ -516,6 +531,17 @@ def preview_outreach_streams(session: Session, settings: Settings, routes) -> st
              f"High-reply draft candidates from stored evidence: {len(upgrades)}",
              *(card["text"] for card in upgrades),
              "Preview only. Gmail thread history, recipient approvals, and live research are checked at delivery."]
+    if draft_examples:
+        if not os.getenv("GEMINI_API_KEY", "").strip():
+            lines.append("Set GEMINI_API_KEY to generate enquiry examples.")
+        examples = cold_enquiry_cards(candidates, profile, matches, [], max_new_drafts=3,
+                                      settings=settings, deadline=time.monotonic() + 90)
+        lines.append(f"Validated enquiry draft examples: {len(examples)}")
+        for card in examples:
+            draft = card["draft"]
+            attachment = "Configured resume PDF" if draft["attach_resume"] else "None (plain-text first touch)"
+            lines.extend(("", card["text"], f"Subject: {draft['subject']}", f"Attachment: {attachment}",
+                          f"Words: {len(draft['body'].split())}", draft["body"]))
     return "\n".join(lines)
 
 
@@ -559,6 +585,7 @@ def publish_hosted_shortlist(session: Session, settings: Settings, *, enquiries_
     history_response = hosted_request(endpoint, secret, "enquiry-history", [])
     history = history_response["entries"]
     upgrades_ready = history_response.get("outreach_upgrades_ready") is True
+    first_touch_ready = history_response.get("first_touch_version") == FIRST_TOUCH_VERSION
     stretch_ready = history_response.get("stretch_backfill_ready") is True
     shadow_options = settings.outreach_upgrades.get("shadow_intern_from_senior_jd", {})
     shadow = (
@@ -612,14 +639,17 @@ def publish_hosted_shortlist(session: Session, settings: Settings, *, enquiries_
         matching_companies.update((company.normalized_name, employer_domain(company.website)))
     enquiry_options=next((s.options for s in settings.sources if s.name=='enquiry_research'),{})
     upgrades = upgrade_cards(session, settings, profile, candidates, matching_companies, history, [],
-                             deadline=deadline - 230 if deadline else None, shadow=shadow) if upgrades_ready else []
+                             deadline=deadline - 230 if deadline else None, shadow=shadow,
+                             first_touch_ready=first_touch_ready) if upgrades_ready else []
     upgrade_recipients = {card["draft"]["recipient"] for card in upgrades}
     upgrade_companies = {employer_domain(card["job_url"]) for card in upgrades}
     candidates = [lead for lead in candidates
                   if lead.get("recipient") not in upgrade_recipients and lead["domain"] not in upgrade_companies]
     enquiries = cold_enquiry_cards(candidates, profile, matching_companies, history,
                                  max_new_drafts=enquiry_options.get('max_new_drafts',12), settings=settings,
-                                 deadline=deadline - 155 if deadline else None)
+                                 deadline=deadline - 155 if deadline else None) if first_touch_ready else []
+    if not first_touch_ready:
+        logger.warning("First-touch email review is paused until the Apps Script update is deployed.")
     # Leave room in the 30-card Telegram delivery limit for enquiries.
     cards = (enquiries if enquiries_only else [
         *cards[:15], *enquiries[:12], *cards[15:73], *stretch_cards, *review_cards, *enquiries[12:],
@@ -636,6 +666,8 @@ def publish_hosted_shortlist(session: Session, settings: Settings, *, enquiries_
     logger.info("%s", summary)
     kwargs = {"outreach_policy": followup_policy(settings.outreach_upgrades)} if upgrades_ready else {}
     lead_counts = f"Prepared {len(routes)} job routes, {len(enquiries)} standard enquiries and {len(upgrades)} technical drafts.\n"
+    if not first_touch_ready:
+        lead_counts += "First-touch email review paused pending Apps Script deployment.\n"
     result = hosted_request(endpoint, secret, run_id, cards, summary=lead_counts + format_heartbeat(funnel), **kwargs)
     if type(result.get("sent")) is not int:
         raise RuntimeError("Apps Script did not confirm the Telegram delivery count.")

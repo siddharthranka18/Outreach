@@ -57,6 +57,7 @@ def test_hosted_enquiry_generates_once_then_reuses_edit(monkeypatch):
     with patch("startup_agent.hosted_delivery.generate_email_draft", return_value=generated) as draft:
         cards = cold_enquiry_cards([LEAD], profile, set(), [])
         assert cards[0]["draft"]["source_url"] == LEAD["source"]
+        assert cards[0]["draft"]["attach_resume"] is False
         assert draft.call_args.args[0].category == "software"
         assert draft.call_args.kwargs["enquiry_context"] == LEAD["context"]
         saved = {**cards[0]["draft"], "body": "Edited on Telegram"}
@@ -67,6 +68,19 @@ def test_hosted_enquiry_generates_once_then_reuses_edit(monkeypatch):
         history[0]["delivery"] = "sent"
         assert cold_enquiry_cards([LEAD], profile, set(), history) == []
         draft.assert_called_once()
+
+
+def test_hosted_enquiry_replaces_legacy_draft_and_filters_agency(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    generated = EmailDraft(LEAD["recipient"], "Internship enquiry", "Updated draft", LEAD["source"])
+    history = [{"url": URL, "status": "open", "delivery": "pending",
+                "draft": {"recipient": LEAD["recipient"], "body": "Legacy draft"}}]
+    agency = {**LEAD, "name": "Saral Recruitments", "domain": "saralrecruitments.com",
+              "recipient": "careers@saralrecruitments.com"}
+    with patch("startup_agent.hosted_delivery.generate_email_draft", return_value=generated) as draft:
+        cards = cold_enquiry_cards([agency, LEAD], CandidateProfile.load(), set(), history)
+    assert [card["draft"]["body"] for card in cards] == ["Updated draft"]
+    draft.assert_called_once()
 
 
 def test_hosted_enquiry_requires_a_hiring_email(monkeypatch):
