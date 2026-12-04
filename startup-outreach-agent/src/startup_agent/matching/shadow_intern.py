@@ -7,6 +7,7 @@ from sqlalchemy import select
 
 from startup_agent.database.models import CompanyModel, JobModel
 from startup_agent.matching.classifier import JobCategory, OpportunityType
+from startup_agent.matching.company_track import classify_company_track
 from startup_agent.matching.scorer import OpportunityScorer
 from startup_agent.matching.startup_filter import StartupEligibilityFilter, StartupEligibilityStatus
 from startup_agent.utils.normalizers import normalize_website
@@ -69,6 +70,7 @@ def shadow_intern_signals(session, profile, options, *, settings=None):
             "senior_role_title": title, "detected_stack": stack[:8],
             "core_problem_summary": (summary[responsibilities.end():] if responsibilities else summary)[:300],
             "url": job.job_url,
+            "company_track": company.company_track or classify_company_track(f"{title} {summary}"),
         }
         inbox = next((match.lower() for match in HIRING_INBOX.findall(summary)
                       if match.lower().rsplit("@", 1)[-1] == domain), None)

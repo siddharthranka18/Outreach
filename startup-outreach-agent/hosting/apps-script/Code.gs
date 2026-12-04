@@ -14,6 +14,21 @@ const AGENCY_REGEX = /\b(recruit|recruiters?|recruitments?|staffing|manpower|con
 const AGENCY_DOMAIN_SUFFIX = /(?:recruiters?|recruitments?|staffing|manpower|consultancy|consulting|placements?|headhunt(?:ing)?|talentacquisition|hrsolutions)$/i;
 const UPGRADE_LABELS = {shadow_intern: 'Shadow Intern', micro_audit: 'Micro-Audit', technical_question: 'Tech Question'};
 const TRACK = {mode: 8, thread: 9, sentAt: 10, count: 11, state: 12, soft: 13};
+const COMPANY_TRACKS = ['ai', 'fullstack', 'backend_notifications', 'backend_systems'];
+
+function classifyCompanyTrack(text) {
+  // Keep these patterns aligned with matching/company_track.py.
+  const evidence = String(text || '').toLowerCase()
+    .replace(/(?:https?:\/\/|www\.)\S+|\b[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,}\b/g, ' ')
+    .trim().replace(/\s+/g, ' ');
+  const strongAi = /\b(?:llms?|rag|genai|generative ai|ai (?:sales )?agents?|voice ai|vector database|embeddings|prompt engineering|langchain|retrieval)\b/;
+  const weakAi = /\b(?:ai|ml|machine learning|nlp|copilot|chatbot|inference|foundation model)\b/g;
+  const fullstack = /\b(?:saas|marketplace|dashboard|react|next\.?js|frontend|full-?stack|e-commerce|web app|crm|workflow tool)\b/g;
+  const notifications = /\b(?:messaging|alerts|notifications|webhooks|customer ops|support automation|real-?time|events|queues)\b/;
+  if (strongAi.test(evidence) || new Set(evidence.match(weakAi) || []).size >= 2) return 'ai';
+  if (new Set((evidence.match(fullstack) || []).map(word => word.replace(/[.-]/g, ''))).size >= 2) return 'fullstack';
+  return notifications.test(evidence) ? 'backend_notifications' : 'backend_systems';
+}
 
 function settings() {
   const properties = PropertiesService.getScriptProperties();
@@ -382,6 +397,8 @@ function validHostedDraft(draft) {
     (draft.outreach_mode === undefined || draft.outreach_mode === 'standard_enquiry' ||
       Object.hasOwn(UPGRADE_LABELS, draft.outreach_mode)) &&
     (draft.attach_resume === undefined || typeof draft.attach_resume === 'boolean') &&
+    (draft.company_track === undefined || COMPANY_TRACKS.includes(draft.company_track)) &&
+    (draft.user_edited === undefined || typeof draft.user_edited === 'boolean') &&
     (draft.first_touch_version === undefined ||
       (draft.first_touch_version === FIRST_TOUCH_VERSION && typeof draft.attach_resume === 'boolean')) &&
     (!isUpgradeDraft(draft) || draft.attach_resume === false);
@@ -503,7 +520,7 @@ function handleHostedMailEdit(config, message) {
   try {
     const pending = currentHostedMail(config, marker[1], marker[2]);
     const [firstLine, ...lines] = (message.text || '').split('\n');
-    const updated = {...pending.draft, subject: firstLine.trim(), body: lines.join('\n').trim()};
+    const updated = {...pending.draft, subject: firstLine.trim(), body: lines.join('\n').trim(), user_edited: true};
     if (!validHostedDraft(updated)) throw new Error('Reply with a subject up to 150 characters and a body up to 3,000.');
     pending.sheet.getRange(pending.number, 5).setValue(JSON.stringify(updated));
     SpreadsheetApp.flush();
@@ -624,9 +641,10 @@ function checkAndQueueFollowUps() {
           continue;
         }
         if (state.status === 'pending' || (state.lastSent && Date.now() - Date.parse(state.lastSent) < 2 * 86400000)) continue;
-        const body = count === 0
-          ? 'Just checking back on my note. Would it be helpful if I took a small test task or wrote a short example for your team?'
-          : 'I wanted to check once more in case a small software task would be useful. Happy to share a brief example if the timing works.';
+        const contact = fourDayContact(row, {draft_json: 5});
+        if (!contact || contact.agency) continue;
+        const body = count === 0 ? fourDayFollowupBody(contact)
+          : 'Would a small software task be useful to your team this semester? I’d be happy to share a code sample if you’re considering interns.\n\nSiddharth';
         const pending = {...state, status: 'pending', number: count + 1, body};
         sendFollowupCard(config, row, pending, day);
         followupState(sheet, number, pending);
@@ -730,26 +748,33 @@ function handleFollowupEdit(config, message) {
   return true;
 }
 
+function outreachHistoryHeader(sheet) {
+  return sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
+}
+
+function appendOutreachHeaders(sheet, header, fields) {
+  const missing = fields.filter(field => !header.includes(field));
+  if (!missing.length) return header;
+  const start = Math.max(header.length, TRACK.soft);
+  if (start + missing.length > sheet.getMaxColumns()) {
+    sheet.insertColumnsAfter(sheet.getMaxColumns(), start + missing.length - sheet.getMaxColumns());
+  }
+  sheet.getRange(1, start + 1, 1, missing.length).setValues([missing]);
+  return outreachHistoryHeader(sheet);
+}
+
 function fourDayFollowupHistory(append = false) {
   const {sheet, rows} = hostedHistory();
-  const readHeader = () => sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0];
-  let header = readHeader();
+  let header = outreachHistoryHeader(sheet);
   if (append && !header.slice(TRACK.mode - 1, TRACK.soft).some(Boolean)) {
     ensureTrackingColumns(sheet);
-    header = readHeader();
+    header = outreachHistoryHeader(sheet);
   }
   const fields = ['gmail_thread_id', 'followup_status', 'followup_sent_at', 'followup_draft_text'];
-  const missing = fields.filter(field => !header.includes(field));
-  if (append && missing.length) {
-    const start = Math.max(header.length, TRACK.soft);
-    if (start + missing.length > sheet.getMaxColumns()) {
-      sheet.insertColumnsAfter(sheet.getMaxColumns(), start + missing.length - sheet.getMaxColumns());
-    }
-    sheet.getRange(1, start + 1, 1, missing.length).setValues([missing]);
-    header = readHeader();
-  }
+  if (append) header = appendOutreachHeaders(sheet, header, [...fields, 'company_track']);
   const columns = Object.fromEntries([...fields, 'gmail_status', 'draft_json'].map(field => [field, header.indexOf(field) + 1]));
   if (Object.values(columns).some(column => column === 0)) throw new Error('Run installFourDayFollowups first.');
+  columns.company_track = header.indexOf('company_track') + 1;
   return {sheet, rows, columns};
 }
 
@@ -795,14 +820,31 @@ function fourDayContact(row, columns) {
   return {recipient, company, agency, draft};
 }
 
-function fourDayFollowupBody(contact) {
+function companyTrackFromDraft(draft) {
+  if (COMPANY_TRACKS.includes(draft.company_track)) return draft.company_track;
+  // Historical drafts often list the sender's AI projects or preferred stack.
+  // Company evidence comes from the subject and lines describing the employer.
+  const candidateEvidence = /\b(?:i|my|me|sehatsaathi|karigarflow|ride pooling backend|notification engine|crosstune)\b|github\.com/i;
+  const body = String(draft.body || '').split(/[\r\n]+|(?<=[.!?])\s+/)
+    .filter(line => !candidateEvidence.test(line) && !/^(?:hi|hello|dear)\b/i.test(line.trim()));
+  const subject = candidateEvidence.test(draft.subject || '') ? '' : draft.subject || '';
+  return classifyCompanyTrack([subject, ...body].join(' '));
+}
+
+function fourDayFollowupBody(contact, companyTrack = companyTrackFromDraft(contact.draft)) {
   const name = contact.company.split(/\s+/).slice(0, 5).join(' ');
-  const ai = /\b(ai|llm|rag|machine learning|ml|agents?|nlp|vector)\b/i
-    .test(`${contact.draft.subject}\n${contact.draft.body || ''}`);
-  const proof = ai
-    ? 'I built SehatSaathi with advanced hybrid RAG in FastAPI, combining vector search, BM25, and reranking. I also built a Node.js Notification Engine.'
-    : 'I built the Smart Airport Ride Pooling Backend with optimistic locking, a Node.js Notification Engine, and KarigarFlow for workshop inventory.';
-  return `Hi ${name} team,\n\n${proof} My code is at github.com/siddharthranka18.\n\nWould a small 48-hour test task help you decide if I’m a fit for a software internship?\n\n— Siddharth`;
+  const github = 'github.com/siddharthranka18';
+  const projects = {
+    fullstack: 'KarigarFlow, a full-stack project for workshop inventory',
+    backend_notifications: 'my Node.js Notification Engine',
+    backend_systems: 'my Node.js Notification Engine and Smart Airport Ride Pooling Backend',
+  };
+  const proof = companyTrack === 'ai'
+    ? `I built SehatSaathi with FastAPI, hybrid search, and reranking. You can see the project on my GitHub: ${github}.`
+    : `Here’s my GitHub: ${github}. The closest match to your product work is ${projects[companyTrack] || projects.backend_systems}.`;
+  const ask = companyTrack === 'ai' ? 'Are you looking for remote intern help on the backend or AI side?'
+    : 'Are you taking on remote engineering interns right now? Happy to do a small coding task if that helps.';
+  return `Hi ${name} team,\n\n${proof}\n\n${ask}\n\nSiddharth`;
 }
 
 function outboundFollowupMessage(thread, contact, ownerAddresses) {
@@ -868,7 +910,7 @@ function queueRetroactiveFollowups() {
   const lock = LockService.getScriptLock();
   if (!lock.tryLock(5000)) return 0;
   try {
-    const {sheet, rows, columns} = fourDayFollowupHistory();
+    const {sheet, rows, columns} = fourDayFollowupHistory(true);
     const today = Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd');
     const budget = JSON.parse(config.properties.getProperty(FOUR_DAY_BUDGET) || '{}');
     let used = budget.day === today ? Number(budget.used) : 0;
@@ -906,7 +948,10 @@ function queueRetroactiveFollowups() {
           continue;
         }
         if (messageCount !== 1 || handledThreads.has(threadId)) continue;
-        const body = fourDayFollowupBody(contact);
+        const savedTrack = row[columns.company_track - 1];
+        const companyTrack = COMPANY_TRACKS.includes(savedTrack) ? savedTrack : companyTrackFromDraft(contact.draft);
+        if (savedTrack !== companyTrack) sheet.getRange(number, columns.company_track).setValue(companyTrack);
+        const body = fourDayFollowupBody(contact, companyTrack);
         sheet.getRange(number, columns.followup_draft_text).setValue(body);
         status.setValue('pending');
         config.properties.setProperty(FOUR_DAY_BUDGET, JSON.stringify({day: today, used: ++used}));
@@ -1061,6 +1106,8 @@ function publishHostedCards(batch) {
   const {sheet, rows} = hostedHistory();
   sheet.getRange(1, 6).setValue('last_delivery_run');
   sheet.getRange(1, 7).setValue('canonical_job_key');
+  const companyTrackColumn = batch.cards.some(card => card.draft?.company_track)
+    ? appendOutreachHeaders(sheet, outreachHistoryHeader(sheet), ['company_track']).indexOf('company_track') + 1 : 0;
   const byUrl = new Map();
   const byKey = new Map();
   const activeEnquiries = new Set(batch.cards.filter(card => card.draft && isCurrentHostedDraft(card.draft))
@@ -1130,14 +1177,18 @@ function publishHostedCards(batch) {
       const saved = matches[0]?.values[4] ? JSON.parse(matches[0].values[4]) : null;
       const keepEdit = saved?.recipient === card.draft.recipient &&
         saved.first_touch_version === card.draft.first_touch_version &&
-        saved.outreach_mode === card.draft.outreach_mode;
+        saved.outreach_mode === card.draft.outreach_mode &&
+        (saved.user_edited || !card.draft.company_track || saved.company_track === card.draft.company_track);
       const draft = keepEdit ? {...saved, source_url: card.draft.source_url,
-        attach_resume: card.draft.attach_resume} : card.draft;
+        attach_resume: card.draft.attach_resume, company_track: card.draft.company_track || saved.company_track} : card.draft;
       if (!validHostedDraft(draft)) continue;
       if (draft.attach_resume !== false) resume = resume || resumeAttachment(config.fileId);
       if (saved && JSON.stringify(saved) !== JSON.stringify(draft)) {
         sheet.getRange(rowNumber, 5).setValue(JSON.stringify(draft));
         SpreadsheetApp.flush();
+      }
+      if (draft.company_track && companyTrackColumn) {
+        sheet.getRange(rowNumber, companyTrackColumn).setValue(draft.company_track);
       }
       sendHostedMailCard(config, card.job_url, draft, draft.attach_resume === false ? null : resume);
       sheet.getRange(rowNumber, 6).setValue(batch.run_id);
@@ -1211,6 +1262,7 @@ function doPost(event) {
         result = {ok: true, entries, stretch_backfill_ready: true,
           outreach_upgrades_ready: properties.getProperty(UPGRADE_READY) === '1',
           first_touch_version: FIRST_TOUCH_VERSION,
+          company_track_supported: true,
           four_day_followups_supported: true,
           four_day_followups_enabled: properties.getProperty(FOUR_DAY_FOLLOWUPS) === '1'};
       } else {

@@ -15,7 +15,7 @@ BODY = (
     "In SehatSaathi I used FastAPI and Qdrant to retrieve relevant passages before generating an answer. "
     "I am looking for a software internship where I can build backend services, web features, or AI tooling. "
     "Would it help if I took on a small retrieval test over the next 48 hours?\n\n"
-    "— Siddharth\ngithub.com/siddharthranka18"
+    "Siddharth\ngithub.com/siddharthranka18"
 )
 
 
@@ -37,7 +37,7 @@ def test_cold_email_requires_project_and_checks_limits():
     assert validate_cold_email_draft(SUBJECT, BODY, ["SehatSaathi"]) == []
     assert any("Missing named project" in issue for issue in
                validate_cold_email_draft(SUBJECT, BODY.replace("SehatSaathi", "a project"), ["SehatSaathi"]))
-    assert len(validate_cold_email_draft("a" * 121, BODY + " extra" * 30, ["SehatSaathi"])) == 2
+    assert len(validate_cold_email_draft("a" * 121, BODY + " extra" * 35, ["SehatSaathi"])) == 2
 
 
 @pytest.mark.parametrize("name, domain", [
@@ -76,7 +76,7 @@ def test_first_touch_retries_once(monkeypatch, corrects_draft):
                side_effect=[bad, (SUBJECT, body) if corrects_draft else bad]) as request:
         def generate():
             return generate_email_draft(route, CandidateProfile.load(),
-                                        enquiry_context="Tiny Studio builds tools for querying internal documents with Qdrant.")
+                                        enquiry_context="Tiny Studio builds RAG tools for querying internal documents with Qdrant.")
 
         if corrects_draft:
             assert generate().body == BODY

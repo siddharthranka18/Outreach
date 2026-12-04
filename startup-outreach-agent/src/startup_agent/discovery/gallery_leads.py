@@ -42,12 +42,14 @@ def gallery_leads(client: HttpClient, max_profiles=60, offset=0) -> list[dict]:
         }
         if not size or not heading.get_text(" ", strip=True) or not links.get("visit website"):
             continue
+        description = page.select_one('meta[name="description"], meta[property="og:description"]')
         leads.append({
             "company_name": heading.get_text(" ", strip=True),
             "website": links["visit website"],
             "careers_url": links.get("view jobs") or links["visit website"].rstrip('/')+'/careers',
             "employee_count": "-".join(size.groups()),
             "source_url": url,
+            "description": description.get("content", "") if description else "",
             "ats_urls": [
                 link["href"] for link in page.select("a[href]")
                 if urlsplit(link["href"]).hostname in {

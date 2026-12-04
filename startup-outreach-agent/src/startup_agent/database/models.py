@@ -43,6 +43,7 @@ class CompanyModel(Base):
     last_researched_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     research_status: Mapped[Optional[str]] = mapped_column(String(30))
     research_contact: Mapped[Optional[str]] = mapped_column(Text)
+    company_track: Mapped[Optional[str]] = mapped_column(Text)
     github_org_url: Mapped[Optional[str]] = mapped_column(Text)
     top_technical_contact_json: Mapped[Optional[str]] = mapped_column(Text)
 

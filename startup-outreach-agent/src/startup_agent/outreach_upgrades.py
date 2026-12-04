@@ -7,6 +7,7 @@ import time
 from urllib.parse import urlsplit
 
 from startup_agent.email_drafts import FIRST_TOUCH_MODES, FIRST_TOUCH_VERSION, DraftFactError, generate_email_draft
+from startup_agent.matching.company_track import classify_company_track
 from startup_agent.matching.shadow_intern import shadow_intern_signals
 from startup_agent.matching.startup_filter import is_recruitment_agency
 from startup_agent.routing import OutreachRoute
@@ -101,14 +102,20 @@ def upgrade_cards(session, settings, profile, candidates, matches, history, stan
             if (entry.get("status") in {"applied", "skipped"} or entry.get("delivery") != "pending"
                     or saved.get("outreach_mode") != mode):
                 continue
-        if entry and (not first_touch or saved.get("first_touch_version") == FIRST_TOUCH_VERSION):
-            payload = saved
-        else:
-            if existing and mode == "shadow_intern" and domain in shadow:
+        if entry:
+            if mode == "shadow_intern" and domain in shadow:
                 signal = shadow[domain][0]
+            signal = signal or saved.get("context_signals") or {}
+        company_track = lead.get("company_track") or signal.get("company_track") or classify_company_track(
+            " ".join((lead.get("context") or "", str(signal.get("senior_role_title", "")),
+                      str(signal.get("core_problem_summary", "")), str(signal.get("observation", ""))))
+        )
+        if entry and (not first_touch or (saved.get("first_touch_version") == FIRST_TOUCH_VERSION
+                and (saved.get("company_track") == company_track or saved.get("user_edited")))):
+            payload = {**saved, "company_track": company_track}
+        else:
             if entry:
                 recipient, source = saved.get("recipient"), saved.get("source_url")
-                signal = signal or saved.get("context_signals") or {}
             if (not recipient or (recipient in blocked and not entry) or recipient.rsplit("@", 1)[-1] != domain
                     or not source or urlsplit(source).scheme != "https" or not signal):
                 continue
@@ -126,7 +133,7 @@ def upgrade_cards(session, settings, profile, candidates, matches, history, stan
             try:
                 draft = generate_email_draft(route, profile, outreach_mode=mode, signals=signal,
                     permission_hook=hook.get("enabled") is True and mode in hook.get("apply_to_modes", []),
-                    settings=settings, deadline=deadline)
+                    company_track=company_track, settings=settings, deadline=deadline)
             except DraftFactError as error:
                 logger.warning("Skipped a technical draft after fact checking: %s", error)
                 continue
@@ -135,7 +142,7 @@ def upgrade_cards(session, settings, profile, candidates, matches, history, stan
                 break
             payload = {"recipient": recipient, "source_url": source, "subject": draft.subject,
                        "body": draft.body, "outreach_mode": mode, "attach_resume": False,
-                       "context_signals": signal}
+                       "context_signals": signal, "company_track": company_track}
             if first_touch:
                 payload["first_touch_version"] = FIRST_TOUCH_VERSION
             blocked.add(recipient)

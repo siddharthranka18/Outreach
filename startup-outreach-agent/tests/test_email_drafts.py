@@ -56,7 +56,7 @@ def test_enquiry_uses_whole_profile_and_adds_compact_signature(monkeypatch):
             "Would a small 48-hour test task be useful?"})}]
     }}]})
     with patch("startup_agent.email_drafts.httpx.post", return_value=response) as post:
-        draft = generate_email_draft(route, profile, enquiry_context="We build developer tools.")
+        draft = generate_email_draft(route, profile, enquiry_context="We build developer tools for RAG.")
     request = post.call_args.kwargs["json"]
     facts = json.loads(request["contents"][0]["parts"][0]["text"])
     assert facts["role"] == "Software / CSE-related internship enquiry"
@@ -68,5 +68,5 @@ def test_enquiry_uses_whole_profile_and_adds_compact_signature(monkeypatch):
     assert "not an application for a specific role" in request["systemInstruction"]["parts"][0]["text"]
     assert {"name", "description", "technologies"} == set(facts["verified_projects"][0])
     assert "attached my resume" not in draft.body
-    assert draft.body.endswith("— Siddharth\ngithub.com/siddharthranka18")
+    assert draft.body.endswith("\n\nSiddharth\ngithub.com/siddharthranka18")
     assert len(draft.body.split()) <= 90

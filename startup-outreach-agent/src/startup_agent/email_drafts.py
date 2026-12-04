@@ -10,6 +10,7 @@ import time
 import httpx
 
 from startup_agent.config.settings import Settings
+from startup_agent.matching.company_track import TRACK_PROJECTS, classify_company_track
 from startup_agent.matching.profile import CandidateProfile
 from startup_agent.routing import OutreachRoute
 from startup_agent.utils.posting_guard import sanitize_untrusted_text
@@ -22,7 +23,8 @@ COLD_EMAIL_CLICHES = (
     "could you please advise", "for your consideration", "i've attached my resume",
     "attached my resume", "innovative work", "startup ecosystem",
     "writing to express my interest", "delve", "thrilled to", "passionate about",
-    "synergy", "rockstar",
+    "synergy", "rockstar", "floating this", "circling back", "touching base",
+    "worth a quick look", "just checking in",
 )
 logger = logging.getLogger(__name__)
 
@@ -33,21 +35,37 @@ class DraftFactError(RuntimeError):
 
 def validate_cold_email_draft(subject: str, body: str, required_projects: list[str]) -> list[str]:
     normalized = " ".join(body.casefold().replace("’", "'").replace("‑", "-").split())
-    violations = [f"Contained banned phrase '{phrase}'." for phrase in COLD_EMAIL_CLICHES if phrase in normalized]
+    text = f"{' '.join(subject.casefold().split())}\n{normalized}"
+    violations = [f"Contained banned phrase '{phrase}'." for phrase in COLD_EMAIL_CLICHES if phrase in text]
+    for phrase in ("bump", "bumping"):
+        if re.search(rf"\b{phrase}\b", text):
+            violations.append(f"Contained banned phrase '{phrase}'.")
+    if "—" in text:
+        violations.append("Replace em dashes with commas or periods.")
     opener = re.sub(r"^(?:hi|hello|dear|hey) [^\n]*?(?:[,!:]|\n)\s*", "", body.strip(), count=1, flags=re.I)
     opener = " ".join(opener.casefold().replace("’", "'").replace("‑", "-").split())
     if re.match(r"(?:i am|i'm) a (?:third[- ]year|b\.?tech)\b", opener):
         violations.append("Open with a company detail instead of the candidate's year or degree.")
-    if required_projects and not any(
-        re.search(r"(?<!\w)" + re.escape(" ".join(name.casefold().split())) + r"(?!\w)", normalized)
-        for name in required_projects
-    ):
+    if required_projects and not any(_mentions_project(normalized, name) for name in required_projects):
         violations.append("Missing named project. Include one of: " + ", ".join(required_projects) + ".")
     if len(body.split()) > 95:
         violations.append("Body exceeds 95 words.")
     if not subject.strip() or len(subject) > 120 or re.search(r"[\r\n]", subject):
         violations.append("Use a single-line subject up to 120 characters.")
     return violations
+
+
+def _mentions_project(text: str, name: str) -> bool:
+    return bool(re.search(r"(?<!\w)" + re.escape(" ".join(name.casefold().split())) + r"(?!\w)", text))
+
+
+def _projects_for_company_track(profile: CandidateProfile, company_track: str):
+    verified = {project.title.casefold(): project for project in profile.projects if project.title and project.description}
+    selected = [verified[name.casefold()] for name in TRACK_PROJECTS[company_track] if name.casefold() in verified]
+    if selected:
+        return selected
+    role = {"ai": "ai", "fullstack": "full_stack"}.get(company_track, "backend")
+    return [project for project in verified.values() if role in project.outreach_roles][:2]
 
 
 def writing_samples(settings, options):
@@ -198,7 +216,7 @@ def generate_llm_email_draft(route: OutreachRoute, profile: CandidateProfile, *,
 def generate_email_draft(
     route: OutreachRoute, profile: CandidateProfile, *, enquiry_context: str | None = None,
     outreach_mode: str | None = None, signals: dict | None = None, permission_hook: bool = True,
-    settings: Settings | None = None, deadline: float | None = None,
+    company_track: str | None = None, settings: Settings | None = None, deadline: float | None = None,
 ) -> EmailDraft:
     key = os.getenv("GEMINI_API_KEY", "").strip()
     if not key:
@@ -214,7 +232,7 @@ def generate_email_draft(
     company = " ".join(route.company.split())
     name = " ".join(profile.name.split())
     greeting = f"Hi {company} team,"
-    signature = f"— {name.split()[0] if name else ''}"
+    signature = name.split()[0] if name else ""
     if github := profile.public_links.get("github"):
         signature += "\n" + github.removeprefix("https://").removeprefix("http://")
     if enquiry_context is not None:
@@ -282,17 +300,15 @@ def generate_email_draft(
     )
     required_projects = []
     if first_touch:
-        context = json.dumps([facts.get("published_company_context", ""), signals]).casefold()
-        projects = sorted(
-            (project for project in profile.projects if project.title and project.description),
-            key=lambda project: sum(
-                bool(re.search(r"(?<!\w)" + re.escape(tech.casefold()) + r"(?!\w)", context))
-                for tech in project.technologies
-            ),
-            reverse=True,
-        )[:5]
+        if company_track not in TRACK_PROJECTS:
+            company_track = classify_company_track(
+                f"{facts.get('published_company_context', '')} {json.dumps(signals or {})}"
+            )
+        projects = _projects_for_company_track(profile, company_track)
         if not projects:
             raise DraftFactError("No verified project evidence is available for this enquiry.")
+        facts.pop("approved_evidence", None)
+        facts["company_track"] = company_track
         required_projects = [project.title for project in projects]
         facts["verified_projects"] = [
             {"name": project.title, "description": project.description, "technologies": project.technologies}
@@ -307,7 +323,9 @@ def generate_email_draft(
             "use that detail and do not guess. Name one verified project and explain one real technical detail "
             "relevant to the company. End with one yes/no question offering a 48-hour test task"
             + (" or asking if they'd like to see your resume or GitHub work" if permission_hook else "")
-            + ". Omit salutations, signature, links, attachment claims and stock phrases. "
+            + ". Use only the projects in verified_projects. Omit salutations, signature, links and attachment claims. "
+            "Avoid stock follow-up phrases such as bumping, floating this, circling back, touching base, "
+            "worth a quick look, or just checking in. Use commas or periods in place of em dashes. "
             + (upgrade_instructions[outreach_mode] if outreach_mode else enquiry_instruction)
         )
     gate = settings.career_ops("voice_and_fact_gate") if settings else {}
@@ -328,6 +346,10 @@ def generate_email_draft(
         )
         violations = validate_cold_email_draft(subject, rendered_body, required_projects) if first_touch else []
         if first_touch:
+            normalized = " ".join(body.casefold().split())
+            if any(_mentions_project(normalized, project.title) for project in profile.projects
+                   if project.title and project.title not in required_projects):
+                violations.append("Mention only verified projects selected for this company track.")
             if len(rendered_body.split()) > 90:
                 violations.append("Shorten the full email to at most 90 words including greeting and signature.")
             if not body or not body.rstrip().endswith("?"):

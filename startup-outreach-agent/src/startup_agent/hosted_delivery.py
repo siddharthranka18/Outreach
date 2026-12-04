@@ -27,6 +27,7 @@ from startup_agent.discovery.funding_leads import funded_employers
 from startup_agent.discovery.board_tracking import BoardHealth, remember_boards
 from startup_agent.funnel import source_funnel, format_funnel, format_heartbeat
 from startup_agent.email_drafts import FIRST_TOUCH_VERSION, DraftFactError, generate_email_draft
+from startup_agent.matching.company_track import classify_company_track
 from startup_agent.matching.profile import CandidateProfile
 from startup_agent.matching.startup_filter import StartupEligibilityFilter, StartupEligibilityStatus, is_recruitment_agency
 from startup_agent.models.company import Company
@@ -44,11 +45,6 @@ logger = logging.getLogger(__name__)
 EMAIL = re.compile(r"[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,}")
 EARLY_ROLE = re.compile(r"\b(?:intern(?:ship)?|junior|fresher|entry.level|new.grad|graduate|trainee)\b", re.I)
 TECH_ROLE = re.compile(r"\b(?:software|developer|backend|frontend|full.stack|AI|ML|data|devops|mobile|platform)\b", re.I)
-PROJECT_ROLES = {
-    "ai": r"\b(?:artificial intelligence|machine learning|generative ai|computer vision|llms?)\b",
-    "mobile": r"\b(?:mobile app(?:lication)?s?|android|ios|flutter)\b",
-    "backend": r"\b(?:back.end|apis?|developer tools|infrastructure|data platform)\b",
-}
 MAX_NEW_DRAFTS = 15
 SMALL_INBOXES = {"hello", "contact", "founders", "team", "apply", "internships", "engineering"}
 
@@ -123,6 +119,13 @@ def contact_pages(careers_url, domain):
     host = employer_domain(careers_url)
     primary = careers_url if host and (host == domain or host.endswith("." + domain)) else root + "/careers"
     return list(dict.fromkeys([primary, root, root+"/contact", root+"/about", root+"/team"]))
+
+
+def company_page_evidence(page):
+    description = page.select_one('meta[name="description"], meta[property="og:description"]')
+    summary = (description.get("content") or "") if description else ""
+    visible = (page.find("main") or page.body or page).get_text(" ", strip=True)
+    return summary[:1000], visible[:6000]
 
 
 def verified_contact(pages, domain, reviewed_email="", *, allow_generic=False, employee_count=None, hn_leads=(), trust_hn=False):
@@ -219,10 +222,11 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
         domain = employer_domain(company.website)
         if domain and not _is_indirect_company_url(company.website):
             stored_companies[domain] = company
-            leads[domain] = {
+            leads[domain] = {**leads.get(domain, {}),
                 "company_name": company.company_name, "website": company.website,
                 "employee_count": company.employee_count, "careers_url": company.careers_url or company.website + "/careers",
                 "source_url": company.source_url, "location": company.location,
+                "industry": company.industry,
             }
     # Gallery uses a separate rotating profile cursor; no repeated first-ten sample.
     gallery_cursor_path=settings.data_dir/'processed/gallery_cursor.txt'
@@ -300,7 +304,14 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
         ttl = timedelta(days=21 if status in {"found_inbox", "no_inbox"} else 3)
         if checked and now - checked.replace(tzinfo=timezone.utc) < ttl:
             if status == "found_inbox" and company.research_contact:
-                cached_candidates.append(json.loads(company.research_contact))
+                cached = json.loads(company.research_contact)
+                company.company_track = company.company_track or cached.get("company_track") or classify_company_track(
+                    f"{lead.get('description') or ''} {cached.get('context') or ''}"
+                )
+                if cached.get("company_track") != company.company_track:
+                    cached["company_track"] = company.company_track
+                    company.research_contact = json.dumps(cached)
+                cached_candidates.append(cached)
         else:
             research_queue.append((domain, lead))
     eligible = research_queue
@@ -327,14 +338,17 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
             fetched = employer_page(contact_url, domain, client)
             if fetched:
                 pages.append(fetched)
-        result = pages[0] if pages else None
+        page_evidence = [company_page_evidence(page) for _, page in pages]
         for page_url, contact_page in pages:
             urls.extend(urljoin(page_url, node.get("href") or node.get("src"))
                         for node in contact_page.select("a[href], iframe[src]"))
-        if result:
-            source, page = result
         model = companies.upsert_company(Company(company_name=name,website=website,employee_count=size,
             source_name=lead.get("source_name") or "hosted_careers",source_url=lead["source_url"],careers_url=careers_url))
+        directory_summary = lead.get("description") or lead.get("enquiry_interest") or lead.get("industry") or ""
+        employer_text = " ".join(" ".join(parts) for parts in page_evidence)
+        evidence = f"{directory_summary} {employer_text}"
+        if employer_text.strip() or not model.company_track:
+            model.company_track = classify_company_track(evidence)
         remember_boards(model,urls)
         current_jobs = board_jobs(urls, name, website, size, client, platforms, board_health)
         if time.monotonic() >= deadline:
@@ -379,16 +393,14 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
         if not contact:
             continue
         recipient, contact_source = contact
-        description = page.select_one('meta[name="description"], meta[property="og:description"]') if result else None
-        context = lead.get("enquiry_interest") or (description.get("content", "") if description else "")
+        context = lead.get("enquiry_interest") or next((summary for summary, _ in page_evidence if summary), "")
+        context = context or directory_summary or next((visible for _, visible in page_evidence if visible), "")
         context = " ".join(context.split())[:350]
         if pitch_context:
             context = (context + " " + pitch_context)[:850]
-        role = next((role for role, pattern in PROJECT_ROLES.items()
-                     if re.search(pattern, context, re.I)), "full_stack")
         candidate = {
             "domain": domain, "name": name, "source": contact_source, "recipient": recipient,
-            "context": context, "role": role,
+            "context": context, "company_track": model.company_track,
         }
         if technical_research:
             org, technical, alternate = technical_research.inspect(pages, domain)
@@ -416,10 +428,11 @@ def spreadsheet_enquiry_candidates(session: Session, settings: Settings) -> list
     if not path.is_file():
         return []
     rows = yaml.safe_load(path.read_text(encoding="utf-8")) or []
-    company_sizes = {
-        employer_domain(website): size
-        for website, size in session.execute(select(CompanyModel.website, CompanyModel.employee_count))
-        if size
+    companies = {
+        employer_domain(website): (size, company_track)
+        for website, size, company_track in session.execute(
+            select(CompanyModel.website, CompanyModel.employee_count, CompanyModel.company_track)
+        )
     }
     sizes_path = settings.config_dir / "company_sizes.yaml"
     reviewed = yaml.safe_load(sizes_path.read_text(encoding="utf-8")) or {} if sizes_path.is_file() else {}
@@ -436,13 +449,15 @@ def spreadsheet_enquiry_candidates(session: Session, settings: Settings) -> list
             continue
         if not employer_domain(source) or _is_indirect_company_url(f"https://{domain}"):
             continue
-        sizes = [row.get("employee_count"), company_sizes.get(domain), reviewed.get(domain, {}).get("employee_count")]
+        stored_size, stored_track = companies.get(domain, (None, None))
+        sizes = [row.get("employee_count"), stored_size, reviewed.get(domain, {}).get("employee_count")]
         if not sizes[0] or any(size_filter.evaluate(size).status != StartupEligibilityStatus.ELIGIBLE
                                for size in sizes if size):
             continue
         candidates[domain] = {
             "name": row["company"], "domain": domain, "recipient": recipient, "source": source,
             "context": row.get("context") or "",
+            "company_track": stored_track or classify_company_track(row.get("context") or ""),
         }
     return list(candidates.values())
 
@@ -477,7 +492,9 @@ def cold_enquiry_cards(candidates: list[dict], profile: CandidateProfile,
                 or (entry.get("draft") or {}).get("outreach_mode") in {"micro_audit", "shadow_intern", "technical_question"}):
             continue
         draft = entry.get("draft") or {}
-        if draft.get("recipient") != recipient or draft.get("first_touch_version") != FIRST_TOUCH_VERSION:
+        company_track = lead.get("company_track") or classify_company_track(lead["context"])
+        if (draft.get("recipient") != recipient or draft.get("first_touch_version") != FIRST_TOUCH_VERSION
+                or (draft.get("company_track") != company_track and not draft.get("user_edited"))):
             if not drafts_remaining or (deadline and time.monotonic() >= deadline):
                 continue
             route = OutreachRoute(
@@ -485,7 +502,7 @@ def cold_enquiry_cards(candidates: list[dict], profile: CandidateProfile,
                 category="software", contact=recipient, url=lead["source"],
             )
             try:
-                generated = generate_email_draft(route, profile, enquiry_context=lead["context"],
+                generated = generate_email_draft(route, profile, enquiry_context=lead["context"], company_track=company_track,
                                                  settings=settings, deadline=deadline)
             except DraftFactError as exc:
                 logger.warning("Skipped an enquiry draft after fact checking: %s", exc)
@@ -499,7 +516,7 @@ def cold_enquiry_cards(candidates: list[dict], profile: CandidateProfile,
             draft = {"recipient": recipient, "subject": generated.subject, "body": generated.body}
         cards.append({"job_url": mail_url, "text": text, "draft": {
             **draft, "source_url": lead["source"], "first_touch_version": FIRST_TOUCH_VERSION,
-            "attach_resume": attach_resume,
+            "attach_resume": attach_resume, "company_track": company_track,
         }})
         queued_recipients.add(recipient)
     return cards

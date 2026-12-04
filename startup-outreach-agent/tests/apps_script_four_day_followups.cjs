@@ -101,7 +101,9 @@ const young = lead('young', {hours: 95.99});
 const saral = lead('saralrecruitments', {company: 'Saral'});
 const agencyByName = lead('apex', {company: 'Apex Staffing Solutions'});
 const ai = lead('ai-company', {subject: 'LLM internship enquiry'});
-const backend = lead('backend-company', {stored: true, hours: 150});
+const backend = lead('backend-company', {stored: true, hours: 150, company: 'CircuitHub',
+  body: 'Hi CircuitHub team,\n\nCircuitHub builds PCB manufacturing and supply chain software. Email us for details. ' +
+    'I built SehatSaathi with FastAPI and hybrid RAG. My interests include AI, ML and NLP.'});
 const replied = lead('replied', {messages: 2});
 const mismatch = lead('unrelated', {actualSubject: 'Networking request'});
 const inbound = lead('inbound', {from: 'stranger@example.com'});
@@ -116,7 +118,7 @@ context.installFourDayFollowups();
 assert.deepEqual(triggers.map(trigger => trigger.getHandlerFunction()), ['queueRetroactiveFollowups']);
 assert.equal(header[8], 'gmail_thread_id');
 assert.equal(header[13], 'custom_notes');
-assert.deepEqual(header.slice(14), ['followup_status', 'followup_sent_at', 'followup_draft_text']);
+assert.deepEqual(header.slice(14), ['followup_status', 'followup_sent_at', 'followup_draft_text', 'company_track']);
 assert.equal(context.queueRetroactiveFollowups(), 8);
 assert.equal(context.queueRetroactiveFollowups(), 0);
 assert.equal(saral.row[14], 'excluded_agency');
@@ -126,13 +128,26 @@ assert.equal(legacy.row[14], 'sent');
 assert.equal(legacy.row[15], '2026-12-01T05:00:00.000Z');
 for (const untouched of [young, mismatch, inbound, pending]) assert.equal(untouched.row[14], undefined);
 assert.equal(ai.row[8], 'ai-company');
-assert.match(ai.row[16], /SehatSaathi with advanced hybrid RAG/);
-assert.match(backend.row[16], /Smart Airport Ride Pooling Backend.*Notification Engine.*KarigarFlow/);
+assert.equal(ai.row[17], 'ai');
+assert.equal(backend.row[17], 'backend_systems');
+assert.match(ai.row[16], /SehatSaathi with FastAPI, hybrid search, and reranking/);
+assert.match(backend.row[16], /Notification Engine and Smart Airport Ride Pooling Backend/);
+assert.doesNotMatch(backend.row[16], /SehatSaathi|RAG/);
+assert.equal(context.classifyCompanyTrack('Modus builds AI sales agents for studios'), 'ai');
+assert.equal(context.classifyCompanyTrack('Chatbot support. Email jobs@company.ai'), 'backend_systems');
+assert.equal(context.classifyCompanyTrack('AI AI AI'), 'backend_systems');
+assert.equal(context.classifyCompanyTrack('React dashboard and webhooks'), 'fullstack');
+assert.equal(context.classifyCompanyTrack('Messaging webhooks and alerts'), 'backend_notifications');
+assert.equal(context.companyTrackFromDraft({subject: 'RAG', company_track: 'fullstack'}), 'fullstack');
+assert.match(context.fourDayFollowupBody({company: 'Studio', draft: {}}, 'fullstack'), /KarigarFlow/);
+assert.match(context.fourDayFollowupBody({company: 'Studio', draft: {}}, 'backend_notifications'), /Node.js Notification Engine/);
 assert.equal(sent.length, 0);
 for (const card of cards) {
   const body = card.text.split('\n\n').slice(1).join('\n\n');
   assert.ok(body.split(/\s+/).length >= 35 && body.split(/\s+/).length <= 60);
-  assert.match(body, /\?\n\n— Siddharth$/);
+  assert.match(body, /\n\nSiddharth$/);
+  assert.match(body, /\?/);
+  assert.doesNotMatch(body, /—|\bbump(?:ing)?\b|worth a quick look/i);
   assert.ok(card.reply_markup.inline_keyboard[0].every(button => Buffer.byteLength(button.callback_data) <= 64));
 }
 
@@ -165,3 +180,23 @@ assert.equal(sent.length, 1);
 istDate = '2026-12-04';
 assert.equal(context.queueRetroactiveFollowups(), 3);
 assert.equal(sent.length, 1);
+
+const received = {recipient: 'hello@new-studio.example', subject: 'Software internship enquiry',
+  body: 'I built KarigarFlow with React. Can I share a code sample?',
+  source_url: 'https://new-studio.example/careers', attach_resume: false, first_touch_version: 1,
+  company_track: 'fullstack'};
+const url = 'https://new-studio.example/#outreach-enquiry';
+sheet.appendRow = row => rows.push(row);
+sheet.getLastRow = () => rows.length + 1;
+assert.equal(context.validHostedDraft({...received, company_track: 'unsupported'}), false);
+assert.equal(context.publishHostedCards({run_id: 'track-test', cards: [{job_url: url, draft: received}]}), 1);
+const recorded = rows.at(-1);
+assert.equal(recorded[17], 'fullstack');
+assert.equal(JSON.parse(recorded[4]).company_track, 'fullstack');
+
+recorded[4] = JSON.stringify({...received, body: 'My edited enquiry', user_edited: true});
+assert.equal(context.publishHostedCards({run_id: 'track-change', cards: [
+  {job_url: url, draft: {...received, company_track: 'backend_notifications'}},
+]}), 1);
+assert.equal(recorded[17], 'backend_notifications');
+assert.equal(JSON.parse(recorded[4]).body, 'My edited enquiry');
