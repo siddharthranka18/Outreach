@@ -34,6 +34,11 @@ class Settings:
     sources: List[SourceConfig] = field(default_factory=list)
     outreach_upgrades: dict = field(default_factory=dict)
     career_ops_upgrades: dict = field(default_factory=dict)
+    zero_key_discovery: dict = field(default_factory=dict)
+
+    def zero_key_options(self, feature: str) -> dict:
+        options = self.zero_key_discovery.get(feature) or {}
+        return options if self.zero_key_discovery.get("enabled") and options.get("enabled", True) else {}
 
     def career_ops(self, feature: str) -> dict:
         options = self.career_ops_upgrades.get(feature) or {}
@@ -95,11 +100,13 @@ class Settings:
         sources: List[SourceConfig] = []
         upgrades = {}
         career_ops = {}
+        zero_key = {}
         if sources_file.exists():
             with open(sources_file, "r", encoding="utf-8") as f:
                 data = yaml.safe_load(f) or {}
                 upgrades = data.get("outreach_upgrades") or {}
                 career_ops = data.get("career_ops_upgrades") or {}
+                zero_key = data.get("zero_key_discovery") or {}
                 raw_sources = data.get("sources", [])
                 for item in raw_sources:
                     sources.append(
@@ -122,5 +129,6 @@ class Settings:
             sources=sources,
             outreach_upgrades=upgrades,
             career_ops_upgrades=career_ops,
+            zero_key_discovery=zero_key,
         )
 

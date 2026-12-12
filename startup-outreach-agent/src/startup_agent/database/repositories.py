@@ -18,6 +18,7 @@ from startup_agent.utils.normalizers import (
 
 
 INDIRECT_COMPANY_HOSTS = {
+    "linkedin.com",
     "jobs.ashbyhq.com",
     "jobs.lever.co",
     "boards.greenhouse.io",
@@ -227,6 +228,7 @@ class JobRepository:
             source_name=job.source_name,
             source_job_id=job.source_job_id,
             posted_at=job.posted_at,
+            public_contact_email=job.public_contact_email,
             first_seen_at=job.first_seen_at,
             last_seen_at=job.last_seen_at,
             status=job.status,
@@ -368,6 +370,7 @@ class JobRepository:
                 "employment_type",
                 "experience_level",
                 "posted_at",
+                "public_contact_email",
             ]
             for attr in fields_to_check:
                 incoming_val = getattr(job, attr, None)

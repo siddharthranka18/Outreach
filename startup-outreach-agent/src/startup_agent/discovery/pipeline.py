@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 import logging
+import os
 import time
 import json
 from collections import Counter
@@ -49,6 +50,8 @@ from startup_agent.discovery.community_feeds import CommunityFeedSource
 from startup_agent.discovery.india_boards import IndiaBoardSource
 from startup_agent.discovery.structured_jobs import StructuredBoardSource
 from startup_agent.discovery.funding_feeds import FundingFeedSource
+from startup_agent.discovery.gemini_web_search import GeminiWebSearchSource
+from startup_agent.discovery.google_alerts import GoogleAlertsSource
 from startup_agent.discovery.job_opportunities import JobOpportunitiesSource
 
 logger = logging.getLogger("startup_agent.discovery.pipeline")
@@ -233,6 +236,23 @@ class DiscoveryPipeline:
                 adapters.append(adapter_cls(name=src.name, enabled=True))
             else:
                 logger.warning("No registered discovery adapter for source: '%s'", src.name)
+        max_age = int(self.settings.zero_key_options("post_expiry").get("max_post_age_days", 10))
+        alerts = self.settings.zero_key_options("google_alerts")
+        if alerts:
+            feeds = list(alerts.get("feeds") or [])
+            local_feeds = self.settings.data_dir / "processed/google_alerts_feeds.json"
+            if local_feeds.is_file():
+                try:
+                    feeds.extend(json.loads(local_feeds.read_text(encoding="utf-8")))
+                except (OSError, ValueError, TypeError):
+                    logger.warning("Could not read the local Google Alerts feed list.")
+            feeds = [feed for feed in feeds if isinstance(feed, str)]
+            if feeds:
+                adapters.append(GoogleAlertsSource(feeds, employers, max_age, alerts.get("max_items_per_feed", 25)))
+        search = self.settings.zero_key_options("gemini_web_search")
+        if search and (key := os.getenv("GEMINI_API_KEY", "").strip()):
+            adapters.append(GeminiWebSearchSource(search, employers, max_age,
+                            self.settings.data_dir / "processed/web_search_cursor.json", key))
         # Seed identities first, then cheap feeds. Per-company YC job pages must
         # not consume the whole run before the newer feeds get a turn.
         def priority(adapter):
@@ -322,6 +342,10 @@ class DiscoveryPipeline:
             if isinstance(getattr(adapter,'http_client',None),HttpClient):
                 source_seconds=120 if isinstance(adapter,PortfolioDiscoverySource) else 240 if isinstance(adapter,YCombinatorDiscoverySource) else 600
                 adapter.http_client.deadline=min(discovery_deadline,time.monotonic()+source_seconds)
+            if isinstance(adapter, GoogleAlertsSource):
+                adapter.http_client.deadline = min(discovery_deadline, time.monotonic() + 32)
+            if isinstance(adapter, GeminiWebSearchSource):
+                adapter.deadline = discovery_deadline
             if isinstance(adapter, DirectAtsDiscoverySource):
                 adapter.board_health = self.board_health
             try:
@@ -365,6 +389,11 @@ class DiscoveryPipeline:
                 logger.warning("Source '%s' failed (%s); continuing with other sources.", adapter.name, type(exc).__name__)
                 summary.sources_failed.append((adapter.name, str(exc)))
                 source_counts[adapter.name]["error"] = type(exc).__name__
+                if isinstance(adapter, (GoogleAlertsSource, GeminiWebSearchSource)):
+                    source_counts[adapter.name].update(
+                        error=adapter.partial_error or type(exc).__name__, rejections=dict(adapter.rejections),
+                        fetched=adapter.fetched_count,
+                    )
 
         summary.companies_discovered = len(collected_companies)
         summary.jobs_discovered = len(collected_jobs)
@@ -406,7 +435,7 @@ class DiscoveryPipeline:
             label = funnel_source(name)
             if label not in source_counts:
                 source_counts[label] = {"fetched": 0, "rejections": {}, "error": ""}
-            if label.startswith("ats_") and label not in adapter_names:
+            if (label.startswith("ats_") or label == "founder_post") and label not in adapter_names:
                 source_counts[label]["fetched"] += count
         for source in self.settings.sources:
             if source.type == "ats_platform" and source.enabled:

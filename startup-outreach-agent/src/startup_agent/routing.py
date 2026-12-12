@@ -13,7 +13,10 @@ from startup_agent.config.settings import Settings
 from startup_agent.database.models import CompanyModel, JobModel
 from startup_agent.matching.eligibility import EligibilityStatus
 from startup_agent.matching.ranker import OpportunityRanker
-from startup_agent.matching.startup_filter import StartupEligibilityStatus, StartupEligibilityFilter, early_funding_size_unknown
+from startup_agent.matching.startup_filter import (
+    FOUNDER_POST_UNVERIFIED, StartupEligibilityStatus, StartupEligibilityFilter, early_funding_size_unknown,
+)
+from startup_agent.utils.dates import posting_cutoff, posting_expired
 from startup_agent.matching.scorer import OpportunityScorer
 from startup_agent.matching.classifier import OpportunityType
 from startup_agent.matching.profile import CandidateProfile
@@ -46,6 +49,7 @@ class OutreachRoute:
     review_note: str = ""
     trust_warning: str = ""
     stretch: bool = False
+    size_note: str = ""
 
 
 def _public_link(value: str | None) -> str | None:
@@ -106,13 +110,16 @@ def build_outreach_routes(session: Session, settings: Settings, *, internship_re
     routes = []
     review_routes = []
     stretch_routes = []
-    cutoff = datetime.now(timezone.utc) - timedelta(days=14)
+    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=14)
+    expiry_cutoff = posting_cutoff(settings, now)
+    expired_ids = {job.id for job in jobs.values() if job.status == "open" and posting_expired(job, expiry_cutoff, now)}
     seen_urls = {
         job.normalized_job_url for job in jobs.values() if job.status in {"skipped", "applied"}
     }
     handled_keys = {job.canonical_job_key for job in jobs.values()
                     if job.canonical_job_key and job.status in {"skipped", "applied"}}
-    matches = ranker.rank_opportunities(limit=len(jobs))
+    matches = [match for match in ranker.rank_opportunities(limit=len(jobs)) if match.job_id not in expired_ids]
     liveness = settings.career_ops("api_liveness_check")
     reposts = settings.career_ops("simhash_repost_detection")
     trust = settings.career_ops("trust_score")
@@ -147,8 +154,24 @@ def build_outreach_routes(session: Session, settings: Settings, *, internship_re
                 or (trust and job.trust_score is not None and job.trust_score < 30)):
             continue
         review_note = ""
+        size_note = ""
         stretch = match.job_id in stretch_ids
-        if normal_size.evaluate(job.company.employee_count).status != StartupEligibilityStatus.ELIGIBLE:
+        needs_founder_review = False
+        if job.source_name == "founder_post":
+            founder_size = ranker.founder_gate.evaluate(job, job.company)
+            if founder_size.reason == FOUNDER_POST_UNVERIFIED:
+                size_note = FOUNDER_POST_UNVERIFIED
+                review_note = "Founder hiring post · company size unverified"
+            needs_founder_review = (
+                match.opportunity_type in {OpportunityType.INTERNSHIP, OpportunityType.COOP_STUDENT}
+                and match.eligibility_status == EligibilityStatus.POTENTIALLY_ELIGIBLE
+                and len((job.description or "").strip()) < 80
+                and not match.work_auth_warning
+                and bool(india_location(f"{job.location or ''} {job.description or ''}"))
+            )
+            if needs_founder_review:
+                review_note = " · ".join(filter(None, (review_note, "Check details in the original founder post")))
+        elif normal_size.evaluate(job.company.employee_count).status != StartupEligibilityStatus.ELIGIBLE:
             if not internship_review or match.opportunity_type not in {OpportunityType.INTERNSHIP, OpportunityType.COOP_STUDENT}:
                 continue
             listed = job.posted_at or job.first_seen_at
@@ -167,7 +190,9 @@ def build_outreach_routes(session: Session, settings: Settings, *, internship_re
             and match.eligibility_status == EligibilityStatus.POTENTIALLY_ELIGIBLE
             and not job.location
         )
-        if match.eligibility_status != EligibilityStatus.ELIGIBLE and not (needs_location_review or stretch):
+        if match.eligibility_status != EligibilityStatus.ELIGIBLE and not (
+            needs_location_review or needs_founder_review or stretch
+        ):
             continue
         if re.search(r"\b(?:this role is for one of our clients|on behalf of (?:one of )?our clients?)\b",
                      job.description or "", re.IGNORECASE):
@@ -190,6 +215,8 @@ def build_outreach_routes(session: Session, settings: Settings, *, internship_re
             ),
             None,
         )
+        if job.source_name == "founder_post":
+            contact = job.public_contact_email
         contact_source = job.job_url if contact else None
         reviewed = reviewed_contacts.get(normalize_job_url(job.job_url))
         if not contact and reviewed:
@@ -209,6 +236,7 @@ def build_outreach_routes(session: Session, settings: Settings, *, internship_re
             matching_skills=tuple(match.matching_skills),
             category=match.category,
             review_note=review_note,
+            size_note=size_note,
             trust_warning=match.trust_warning,
             stretch=stretch,
             source_label={"remotive": "Remotive", "himalayas": "Himalayas", "remoteok": "Remote OK",
@@ -217,7 +245,8 @@ def build_outreach_routes(session: Session, settings: Settings, *, internship_re
                           "vc_bessemer": "Bessemer portfolio", "vc_nexus": "Nexus portfolio",
                           "vc_bain":"Bain Capital Ventures", "vc_courtside":"Courtside Ventures",
                           "cutshort":"Cutshort", "weekday":"Weekday", "simplify_summer2027":"SimplifyJobs / Pitt CSC",
-                          "we_work_remotely":"We Work Remotely"}.get(job.source_name, ""),
+                          "we_work_remotely":"We Work Remotely", "founder_post": "Founder hiring post",
+                          "google_alerts": "Google Alerts", "gemini_web_search": "Google Search"}.get(job.source_name, ""),
             asks_for_internship=bool(re.search(
                 r"\b(?:prior|previous|completed)\b[^.!?\n]{0,50}\binternship\b"
                 r"|\binternship experience\b",

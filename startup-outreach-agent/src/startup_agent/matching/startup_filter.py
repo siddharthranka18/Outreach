@@ -6,10 +6,17 @@ import re
 from typing import Optional
 from urllib.parse import urlsplit
 
+from sqlalchemy import select
+import yaml
+
+from startup_agent.database.models import CompanyModel
 from startup_agent.database.repositories import _is_indirect_company_url
+from startup_agent.utils.normalizers import normalize_name
 
 
 EXCLUDED_AGENCY = "excluded_agency"
+FOUNDER_POST_UNVERIFIED = "founder_post_unverified"
+STUDENT_POST = re.compile(r"\b(?:interns?|internships?|students?)\b", re.I)
 AGENCY_PATTERN = re.compile(
     r"\b(recruit|recruiters?|recruitments?|staffing|manpower|consultancy|consulting|"
     r"placements?|headhunt(?:ing)?|talent\s+acquisition|hr\s+solutions)\b", re.I,
@@ -67,6 +74,51 @@ class StartupEligibilityResult:
     reason: str
     estimated_min_employees: Optional[int] = None
     estimated_max_employees: Optional[int] = None
+
+
+class FounderPostGate:
+    """Apply the strict size ceiling with a narrow exception for founder posts."""
+
+    def __init__(self, session, settings, profile):
+        self.size_filter = StartupEligibilityFilter(min(200, profile.preferences.small_startup_max_employees))
+        ignored = {"git", "github", "agile", "linux", "rest", "api", "apis"}
+        skills = sorted({skill.strip().casefold() for skill in (
+            *profile.skills.languages, *profile.skills.frameworks, *profile.skills.databases, *profile.skills.ai_ml,
+        ) if skill.strip() and skill.strip().casefold() not in ignored})
+        self.stack = re.compile(r"(?<!\w)(?:" + "|".join(map(re.escape, skills)) + r")(?!\w)", re.I) if skills else None
+        self.by_name, self.by_domain = {}, {}
+        for name, website, size in session.execute(
+            select(CompanyModel.normalized_name, CompanyModel.normalized_website, CompanyModel.employee_count)
+            .where(CompanyModel.employee_count.is_not(None))
+        ):
+            self.by_name.setdefault(name, set()).add(size)
+            self.by_domain.setdefault(website.split("/", 1)[0], set()).add(size)
+        path = settings.config_dir / "company_sizes.yaml"
+        reviewed = yaml.safe_load(path.read_text(encoding="utf-8")) or {} if path.is_file() else {}
+        for domain, evidence in reviewed.items():
+            if size := evidence.get("employee_count"):
+                self.by_domain.setdefault(domain, set()).add(size)
+                self.by_name.setdefault(normalize_name(evidence.get("company_name")), set()).add(size)
+
+    def evaluate(self, job, company):
+        domain = company.normalized_website.split("/", 1)[0]
+        contact_domain = (job.public_contact_email or "").rpartition("@")[2]
+        if is_recruitment_agency(company.company_name, company.website) or is_recruitment_agency(None, contact_domain):
+            return StartupEligibilityResult(StartupEligibilityStatus.INELIGIBLE, EXCLUDED_AGENCY)
+        sizes = {company.employee_count} | self.by_name.get(company.normalized_name, set())
+        sizes |= self.by_domain.get(domain, set()) | self.by_domain.get(contact_domain, set())
+        decisions = [self.size_filter.evaluate(size) for size in sorted(size for size in sizes if size)]
+        for decision in decisions:
+            if (decision.status == StartupEligibilityStatus.INELIGIBLE
+                    or (decision.estimated_max_employees or 0) > self.size_filter.max_employees):
+                return StartupEligibilityResult(StartupEligibilityStatus.INELIGIBLE, "Outside founder-post size ceiling")
+        verified = next((item for item in decisions if item.status == StartupEligibilityStatus.ELIGIBLE), None)
+        if verified:
+            return verified
+        evidence = f"{job.job_title} {job.description or ''}"
+        if self.stack and STUDENT_POST.search(evidence) and self.stack.search(evidence):
+            return StartupEligibilityResult(StartupEligibilityStatus.ELIGIBLE, FOUNDER_POST_UNVERIFIED)
+        return self.size_filter.evaluate(None)
 
 
 class StartupEligibilityFilter:

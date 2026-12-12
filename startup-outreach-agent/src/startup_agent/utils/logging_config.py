@@ -33,6 +33,9 @@ def setup_logging(
 
     root_logger = logging.getLogger()
     root_logger.setLevel(numeric_level)
+    for name in ("httpx", "httpcore"):
+        logger = logging.getLogger(name)
+        logger.setLevel(max(numeric_level, logging.WARNING))
 
     # Avoid duplicate handlers if setup_logging is called multiple times
     if not root_logger.handlers:

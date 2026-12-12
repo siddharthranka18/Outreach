@@ -48,6 +48,12 @@ For a second scheduler, create a fine-grained GitHub token scoped to the Outreac
 
 The hosted workflow checks reviewed companies, existing discovery results, and a sample of the Startups Gallery India directory for hiring contacts and public ATS openings. Matching roles get application cards. Enquiry cards require a published hiring email and an email draft.
 
+### Google Alerts and grounded job search
+
+The digest can rotate through Google Search queries using the existing Gemini key. Discovery and draft generation have separate time limits. Draft generation retries rate limits and service outages, then tries the configured fallback models. Google Search grounding is subject to the Gemini project's quota and pricing.
+
+To add Google Alerts, create hiring alerts at [Google Alerts](https://www.google.com/alerts) and choose **RSS feed** under **Deliver to**. On the machine running discovery, put the feed URLs in `startup-outreach-agent/data/processed/google_alerts_feeds.json` as a JSON list of strings. The file is ignored by Git. Keep its URLs private. The job digest drops postings older than 10 days and reports the count as `expired_by_age`.
+
 ### Morning application review
 
 The Oracle VM posts a separate application review to the same private Telegram chat at 9:45 AM IST. It checks the employer's original publication date and job description, then posts qualifying roles with fit evidence, draft text, and a direct apply button. You also get a summary when no roles qualify. The [setup guide](startup-outreach-agent/docs/APPLICATION_PREP.md) covers the private review files, tracker, and optional Word résumé template.

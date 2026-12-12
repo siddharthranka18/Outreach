@@ -14,6 +14,7 @@ from startup_agent.matching.profile import CandidateProfile
 from startup_agent.matching.scorer import MatchResult, OpportunityScorer
 from startup_agent.matching.trust_score import evaluate_trust
 from startup_agent.matching.startup_filter import (
+    FounderPostGate,
     StartupEligibilityFilter,
     StartupEligibilityStatus,
 )
@@ -39,6 +40,7 @@ class OpportunityRanker:
             max_employees=self.profile.preferences.small_startup_max_employees,
             allow_unknown=self.profile.preferences.allow_unknown_company_size,
         )
+        self.founder_gate = None
 
     def rank_opportunities(
         self,
@@ -75,7 +77,13 @@ class OpportunityRanker:
         trust_threshold = int(trust_options.get("demote_below_score", 60))
         verified_small = StartupEligibilityFilter(200, allow_unknown=False)
         for job_model, company_model in rows:
-            startup_eligibility = company_eligibility_cache.get(company_model.id)
+            founder = job_model.source_name == "founder_post"
+            if founder and not self.settings.zero_key_discovery.get("enabled"):
+                continue
+            if founder and self.founder_gate is None:
+                self.founder_gate = FounderPostGate(session, self.settings, self.profile)
+            startup_eligibility = (self.founder_gate.evaluate(job_model, company_model) if founder else
+                                   company_eligibility_cache.get(company_model.id))
             if startup_eligibility is None:
                 startup_eligibility = self.startup_filter.evaluate(
                     company_model.employee_count, company_name=company_model.company_name,

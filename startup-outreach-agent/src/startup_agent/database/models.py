@@ -96,6 +96,7 @@ class JobModel(Base):
     source_name: Mapped[str] = mapped_column(String(100), nullable=False)
     source_job_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
 
+    public_contact_email: Mapped[Optional[str]] = mapped_column(Text)
     posted_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )

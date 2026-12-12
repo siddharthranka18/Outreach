@@ -56,6 +56,8 @@ class HttpClient:
         params: Optional[Dict[str, Any]] = None,
         headers: Optional[Dict[str, str]] = None,
         allowed_domain: Optional[str] = None,
+        allow_redirects: bool = True,
+        private_url: bool = False,
     ) -> httpx.Response:
         """Execute a GET request with retries and rate limiting.
 
@@ -71,6 +73,7 @@ class HttpClient:
             httpx.HTTPError: If request fails after maximum retry attempts.
         """
         req_headers = {"User-Agent": self.user_agent}
+        log_url = "[private feed]" if private_url else url
         if headers:
             req_headers.update(headers)
 
@@ -94,8 +97,8 @@ class HttpClient:
                         if self.public_only:
                             validate_public_url(current)
                         self._apply_rate_limit()
-                        resp = client.get(current, follow_redirects=not self.public_only)
-                        if not self.public_only or not resp.is_redirect:
+                        resp = client.get(current, follow_redirects=allow_redirects and not self.public_only)
+                        if not allow_redirects or not self.public_only or not resp.is_redirect:
                             break
                         current = urljoin(current, resp.headers.get("location", ""))
                     else:
@@ -106,7 +109,7 @@ class HttpClient:
                         logger.warning(
                             "Transient status %d for %s (attempt %d/%d). Backing off for %.1fs...",
                             resp.status_code,
-                            url,
+                            log_url,
                             attempt + 1,
                             self.max_retries + 1,
                             sleep_time,
@@ -123,18 +126,19 @@ class HttpClient:
                     sleep_time = DEFAULT_BACKOFF_FACTOR * (2**attempt)
                     logger.warning(
                         "Network error '%s' on %s (attempt %d/%d). Retrying in %.1fs...",
-                        exc,
-                        url,
+                            type(exc).__name__ if private_url else exc,
+                            log_url,
                         attempt + 1,
                         self.max_retries + 1,
                         sleep_time,
                     )
                     time.sleep(sleep_time)
                 else:
-                    logger.error("Request failed after %d retries: %s", self.max_retries, exc)
+                    logger.error("Request failed after %d retries: %s", self.max_retries,
+                                 type(exc).__name__ if private_url else exc)
                     raise
             except httpx.HTTPStatusError as exc:
-                logger.error("HTTP status error %s for %s", exc.response.status_code, url)
+                logger.error("HTTP status error %s for %s", exc.response.status_code, log_url)
                 raise
 
         if last_exception:

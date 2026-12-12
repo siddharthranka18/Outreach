@@ -1,5 +1,6 @@
 """Publish job and cold-enquiry cards to the hosted review service."""
 
+from collections import Counter
 import hashlib
 import hmac
 import json
@@ -464,7 +465,7 @@ def spreadsheet_enquiry_candidates(session: Session, settings: Settings) -> list
 
 def cold_enquiry_cards(candidates: list[dict], profile: CandidateProfile,
                        companies_with_matches: set[str], history: list[dict], *,
-                       max_new_drafts=MAX_NEW_DRAFTS, settings=None, deadline=None) -> list[dict]:
+                       max_new_drafts=MAX_NEW_DRAFTS, settings=None, deadline=None, draft_stats=None) -> list[dict]:
     enquiry_options = next((s.options for s in settings.sources if s.name == "enquiry_research"), {}) if settings else {}
     attach_resume = enquiry_options.get("attach_resume_on_first_touch") is True
     saved = {entry["url"]: entry for entry in history}
@@ -481,7 +482,8 @@ def cold_enquiry_cards(candidates: list[dict], profile: CandidateProfile,
             continue
         if not recipient or normalize_name(name) in companies_with_matches or domain in companies_with_matches:
             continue
-        mail_url = f"https://{domain}/#outreach-enquiry"
+        identity_url = lead.get("identity_url") or f"https://{domain}/"
+        mail_url = f"{identity_url}#outreach-enquiry"
         form_url = f"{mail_url}-form"
         if any(saved.get(url, {}).get("status") in {"skipped", "applied"} for url in (mail_url, form_url)):
             continue
@@ -510,13 +512,17 @@ def cold_enquiry_cards(candidates: list[dict], profile: CandidateProfile,
                 continue
             except (ValueError, RuntimeError) as exc:
                 logger.warning("Gemini enquiry drafting stopped for this digest: %s", exc)
+                if draft_stats is not None:
+                    draft_stats["drafting stopped"] += 1
                 drafts_remaining = 0
                 continue
             drafts_remaining -= 1
+            if draft_stats is not None and generated.model:
+                draft_stats[generated.model] += 1
             draft = {"recipient": recipient, "subject": generated.subject, "body": generated.body}
         cards.append({"job_url": mail_url, "text": text, "draft": {
             **draft, "source_url": lead["source"], "first_touch_version": FIRST_TOUCH_VERSION,
-            "attach_resume": attach_resume, "company_track": company_track,
+            "attach_resume": attach_resume and not lead.get("identity_url"), "company_track": company_track,
         }})
         queued_recipients.add(recipient)
     return cards
@@ -622,6 +628,19 @@ def publish_hosted_shortlist(session: Session, settings: Settings, *, enquiries_
             session, settings, internship_review=True, check_liveness=not enquiries_only, collect_stretch=stretch_ready,
         ) if route.job_id is not None and route.url
     ]
+    founder_routes = [route for route in routes if route.source_label == "Founder hiring post" and route.contact]
+    if founder_routes and not any(source.name == "enquiry_research" and not source.enabled for source in settings.sources):
+        founder_jobs = {job.id: job for job in session.scalars(select(JobModel).where(
+            JobModel.id.in_([route.job_id for route in founder_routes]),
+        ))}
+        founder_leads = [
+            {"name": route.company, "domain": route.contact.rsplit("@", 1)[1],
+             "recipient": route.contact, "source": route.url,
+             "identity_url": founder_jobs[route.job_id].normalized_job_url + "/",
+             "context": founder_jobs[route.job_id].description or route.title}
+            for route in founder_routes if EMAIL.fullmatch(route.contact)
+        ]
+        candidates = founder_leads + candidates
     job_urls = {}
     aliases = {}
     for job_id, url, key in session.execute(select(
@@ -651,20 +670,23 @@ def publish_hosted_shortlist(session: Session, settings: Settings, *, enquiries_
     matching_companies = set()
     for company in session.scalars(select(CompanyModel).join(JobModel).where(
         JobModel.id.in_([route.job_id for route in routes if not route.review_note and not route.stretch
+                         and route.source_label != "Founder hiring post"
                          and route.action != "Confirm location"]),
     )):
         matching_companies.update((company.normalized_name, employer_domain(company.website)))
     enquiry_options=next((s.options for s in settings.sources if s.name=='enquiry_research'),{})
+    draft_stats = Counter()
     upgrades = upgrade_cards(session, settings, profile, candidates, matching_companies, history, [],
                              deadline=deadline - 230 if deadline else None, shadow=shadow,
-                             first_touch_ready=first_touch_ready) if upgrades_ready else []
+                             first_touch_ready=first_touch_ready, draft_stats=draft_stats) if upgrades_ready else []
     upgrade_recipients = {card["draft"]["recipient"] for card in upgrades}
     upgrade_companies = {employer_domain(card["job_url"]) for card in upgrades}
     candidates = [lead for lead in candidates
                   if lead.get("recipient") not in upgrade_recipients and lead["domain"] not in upgrade_companies]
     enquiries = cold_enquiry_cards(candidates, profile, matching_companies, history,
                                  max_new_drafts=enquiry_options.get('max_new_drafts',12), settings=settings,
-                                 deadline=deadline - 155 if deadline else None) if first_touch_ready else []
+                                 deadline=deadline - 155 if deadline else None,
+                                 draft_stats=draft_stats) if first_touch_ready else []
     if not first_touch_ready:
         logger.warning("First-touch email review is paused until the Apps Script update is deployed.")
     # Leave room in the 30-card Telegram delivery limit for enquiries.
@@ -683,6 +705,10 @@ def publish_hosted_shortlist(session: Session, settings: Settings, *, enquiries_
     logger.info("%s", summary)
     kwargs = {"outreach_policy": followup_policy(settings.outreach_upgrades)} if upgrades_ready else {}
     lead_counts = f"Prepared {len(routes)} job routes, {len(enquiries)} standard enquiries and {len(upgrades)} technical drafts.\n"
+    if draft_stats:
+        model_summary = "Gemini drafts: " + ", ".join(f"{name} ({count})" for name, count in draft_stats.items())
+        logger.info("%s", model_summary)
+        lead_counts += model_summary + "\n"
     if not first_touch_ready:
         lead_counts += "First-touch email review paused pending Apps Script deployment.\n"
     result = hosted_request(endpoint, secret, run_id, cards, summary=lead_counts + format_heartbeat(funnel), **kwargs)

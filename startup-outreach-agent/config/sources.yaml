@@ -1,4 +1,27 @@
 version: "1.0"
+zero_key_discovery:
+  enabled: true
+  google_alerts:
+    enabled: true
+    max_items_per_feed: 25
+    feeds: []
+  gemini_web_search:
+    enabled: true
+    queries_per_run: 3
+    model: gemini-2.5-flash
+    queries:
+      - 'site:linkedin.com/posts "#hiring" ("backend intern" OR "software intern") India'
+      - 'site:linkedin.com/posts "#hiring" ("AI intern" OR "RAG" OR "LLM intern") India'
+      - 'site:linkedin.com/posts "hiring" ("FastAPI" OR "Node.js") "intern" India'
+      - 'site:linkedin.com/posts "looking for" "engineering intern" remote India'
+      - 'site:jobs.ashbyhq.com "intern" ("India" OR "Remote") ("Python" OR "Node")'
+      - 'site:boards.greenhouse.io "intern" ("India" OR "Remote") ("backend" OR "AI")'
+  post_expiry: {enabled: true, max_post_age_days: 10}
+  gemini_resilience:
+    max_retries: 2
+    backoff_seconds: [2, 6]
+    fallback_models: [gemini-2.5-flash-lite, gemini-2.5-flash]
+
 career_ops_upgrades:
   enabled: true
   stretch_backfill: {enabled: true, application_target: 10, max_company_employees: 100}

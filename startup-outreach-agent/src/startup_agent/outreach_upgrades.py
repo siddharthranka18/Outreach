@@ -31,7 +31,7 @@ def _fallback_due(entry, options):
 
 
 def upgrade_cards(session, settings, profile, candidates, matches, history, standard_cards, *,
-                  preview=False, deadline=None, shadow=None, first_touch_ready=True):
+                  preview=False, deadline=None, shadow=None, first_touch_ready=True, draft_stats=None):
     options = settings.outreach_upgrades
     if not options.get("enabled"):
         return []
@@ -139,7 +139,11 @@ def upgrade_cards(session, settings, profile, candidates, matches, history, stan
                 continue
             except (ValueError, RuntimeError) as error:
                 logger.warning("Outreach upgrade drafting paused: %s", error)
+                if draft_stats is not None:
+                    draft_stats["drafting stopped"] += 1
                 break
+            if draft_stats is not None and draft.model:
+                draft_stats[draft.model] += 1
             payload = {"recipient": recipient, "source_url": source, "subject": draft.subject,
                        "body": draft.body, "outreach_mode": mode, "attach_resume": False,
                        "context_signals": signal, "company_track": company_track}

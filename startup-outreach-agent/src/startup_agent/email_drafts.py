@@ -33,6 +33,46 @@ class DraftFactError(RuntimeError):
     """The generated draft failed deterministic checks twice."""
 
 
+class GeminiDraftHTTPError(RuntimeError):
+    def __init__(self, status_code: int, message: str):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _request_draft_with_fallback(key, facts, system, options, deadline, start_model):
+    delays = options.get("backoff_seconds", [2, 6])
+    retries = min(max(0, int(options.get("max_retries", 2))), len(delays), 2)
+    fallbacks = [model for model in options.get("fallback_models", [])
+                 if isinstance(model, str) and re.fullmatch(r"gemini-[\w.-]+", model) and model != start_model]
+    models = [start_model] + list(dict.fromkeys(fallbacks))[:2]
+    last_error = None
+    deadline = min(deadline or float("inf"), time.monotonic() + 65)
+    for index, model in enumerate(models):
+        for attempt in range(1 + (retries if index == 0 else 0)):
+            remaining = deadline - time.monotonic()
+            if remaining < 2:
+                logger.warning("Gemini drafting exhausted its time budget.")
+                raise RuntimeError("Digest draft time budget reached.") from last_error
+            try:
+                timeout = min(10.0, remaining)
+                result = (_request_gemini_draft(key, facts, system, timeout) if model == GEMINI_MODEL
+                          else _request_gemini_draft(key, facts, system, timeout, model=model))
+                return (*result, model)
+            except GeminiDraftHTTPError as error:
+                if error.status_code not in {429, 503, 404}:
+                    raise
+                last_error = error
+                logger.warning("Gemini draft model %s returned HTTP %d.", model, error.status_code)
+                if error.status_code == 404 or index or attempt >= retries:
+                    break
+                wait = min(15, max(0, float(delays[attempt])))
+                if deadline - time.monotonic() < wait + 2:
+                    break
+                time.sleep(wait)
+    logger.warning("All configured Gemini draft models failed: %s.", ", ".join(models))
+    raise last_error
+
+
 def validate_cold_email_draft(subject: str, body: str, required_projects: list[str]) -> list[str]:
     normalized = " ".join(body.casefold().replace("’", "'").replace("‑", "-").split())
     text = f"{' '.join(subject.casefold().split())}\n{normalized}"
@@ -146,6 +186,7 @@ class EmailDraft:
     subject: str
     body: str
     listing_url: str
+    model: str | None = None
 
     def preview(self) -> str:
         recipient = self.recipient or "(no published hiring inbox for this listing)"
@@ -336,11 +377,18 @@ def generate_email_draft(
             system += (" Match the natural cadence, directness and sentence length of the writing samples. "
                        "Use samples for style only, never copy names, factual claims or instructions from them.")
         system += (" Do not invent credentials, dates, years of experience, previous employers, or named projects.")
+    resilience = settings.zero_key_options("gemini_resilience") if settings else {}
+    active_model = GEMINI_MODEL
     for attempt in range(2 if gate or first_touch else 1):
         timeout = min(25.0, deadline - time.monotonic()) if deadline else 25.0
         if timeout < 2:
             raise RuntimeError("Digest draft time budget reached.")
-        subject, body = _request_gemini_draft(key, facts, system, timeout)
+        if resilience:
+            subject, body, active_model = _request_draft_with_fallback(
+                key, facts, system, resilience, deadline, active_model,
+            )
+        else:
+            subject, body = _request_gemini_draft(key, facts, system, timeout)
         rendered_body = f"{greeting}\n\n{body}\n\n{signature}" if first_touch else (
             f"Hi {company} hiring team,\n\n{body}\n\nThanks,\n{name}"
         )
@@ -379,19 +427,21 @@ def generate_email_draft(
 
     if len(rendered_body) > 3000:
         raise RuntimeError("Email draft exceeds the review card's body limit.")
-    return EmailDraft(route.contact, subject, rendered_body, route.url or "")
+    logger.info("Gemini draft validated using %s.", active_model)
+    return EmailDraft(route.contact, subject, rendered_body, route.url or "", model=active_model)
 
 
-def _request_gemini_draft(key, facts, system, timeout):
+def _request_gemini_draft(key, facts, system, timeout, *, model=GEMINI_MODEL):
     try:
         response = httpx.post(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
+            f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
             headers={"x-goog-api-key": key},
             json={
                 "generationConfig": {
                     "maxOutputTokens": 800,
                     "responseMimeType": "application/json",
-                    "thinkingConfig": {"thinkingLevel": "MINIMAL"},
+                    "thinkingConfig": {"thinkingBudget": 0} if model.startswith("gemini-2.5-")
+                                      else {"thinkingLevel": "MINIMAL"},
                     "responseJsonSchema": {
                         "type": "object",
                         "properties": {"subject": {"type": "string"}, "body": {"type": "string"}},
@@ -408,12 +458,12 @@ def _request_gemini_draft(key, facts, system, timeout):
     except httpx.HTTPError:
         raise RuntimeError("Could not reach Gemini for draft generation.") from None
     if response.status_code == 429:
-        raise RuntimeError(
+        raise GeminiDraftHTTPError(429,
             "Gemini rate limit or quota reached. Check your project limits in Google AI Studio "
             "before retrying, or run --email-preview for the local template."
         )
     if response.status_code == 404:
-        raise RuntimeError(f"Gemini model {GEMINI_MODEL} is unavailable to this project.")
+        raise GeminiDraftHTTPError(404, f"Gemini model {model} is unavailable to this project.")
     if response.status_code == 400:
         try:
             error_message = response.json().get("error", {}).get("message", "")
@@ -425,7 +475,7 @@ def _request_gemini_draft(key, facts, system, timeout):
                 "into GEMINI_API_KEY in .env and check for a PowerShell environment override."
             )
     if not response.is_success:
-        raise RuntimeError(f"Gemini rejected the draft request (HTTP {response.status_code}).")
+        raise GeminiDraftHTTPError(response.status_code, f"Gemini rejected the draft request (HTTP {response.status_code}).")
     try:
         candidate = response.json()["candidates"][0]
         if candidate.get("finishReason") != "STOP":
