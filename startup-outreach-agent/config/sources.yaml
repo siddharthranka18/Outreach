@@ -8,7 +8,7 @@ zero_key_discovery:
   gemini_web_search:
     enabled: true
     queries_per_run: 3
-    model: gemini-2.5-flash
+    model: gemini-3.5-flash-lite
     queries:
       - 'site:linkedin.com/posts "#hiring" ("backend intern" OR "software intern") India'
       - 'site:linkedin.com/posts "#hiring" ("AI intern" OR "RAG" OR "LLM intern") India'
@@ -20,7 +20,7 @@ zero_key_discovery:
   gemini_resilience:
     max_retries: 2
     backoff_seconds: [2, 6]
-    fallback_models: [gemini-2.5-flash-lite, gemini-2.5-flash]
+    fallback_models: [gemini-2.5-flash-lite, gemini-2.5-flash, gemini-3.5-flash-lite]
 
 career_ops_upgrades:
   enabled: true

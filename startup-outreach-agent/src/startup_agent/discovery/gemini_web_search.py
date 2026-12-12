@@ -18,6 +18,10 @@ from startup_agent.utils.normalizers import normalize_job_url
 FIELDS = ("title", "company", "url", "posted_date_raw", "location", "contact_email", "summary")
 
 
+class SearchUnavailable(RuntimeError):
+    """The key or model cannot run grounded searches in this digest."""
+
+
 class GeminiWebSearchSource(PublicPostsSource):
     def __init__(self, options, employers, max_age_days, cursor_path: Path, api_key: str):
         super().__init__("gemini_web_search", employers, max_age_days)
@@ -46,6 +50,9 @@ class GeminiWebSearchSource(PublicPostsSource):
                 try:
                     records.extend(self._search(client, queries[(start + step) % len(queries)], deadline))
                     successes += 1
+                except SearchUnavailable as error:
+                    self.partial_error = str(error)
+                    break
                 except (httpx.HTTPError, ValueError, TypeError, AttributeError, IndexError, KeyError):
                     self.partial_error = self.partial_error or "One or more Gemini searches failed"
         self.cursor_path.parent.mkdir(parents=True, exist_ok=True)
@@ -57,7 +64,7 @@ class GeminiWebSearchSource(PublicPostsSource):
         return self.normalize(records)
 
     def _search(self, client, query, deadline):
-        model = self.options.get("model", "gemini-2.5-flash")
+        model = self.options.get("model", "gemini-3.5-flash-lite")
         if not re.fullmatch(r"gemini-[\w.-]+", model):
             raise ValueError("Invalid Gemini search model")
         window_start = (self.now - timedelta(days=self.max_age_days)).date().isoformat()
@@ -78,6 +85,8 @@ class GeminiWebSearchSource(PublicPostsSource):
         )
         if not response.is_success:
             self.partial_error = f"Gemini search returned HTTP {response.status_code}"
+            if response.status_code in {401, 403, 404, 429}:
+                raise SearchUnavailable(self.partial_error)
             raise ValueError(self.partial_error)
         candidate = response.json()["candidates"][0]
         rendered = "".join(part.get("text", "") for part in candidate["content"]["parts"] if not part.get("thought"))

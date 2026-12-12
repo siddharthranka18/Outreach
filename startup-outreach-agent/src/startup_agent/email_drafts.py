@@ -44,9 +44,9 @@ def _request_draft_with_fallback(key, facts, system, options, deadline, start_mo
     retries = min(max(0, int(options.get("max_retries", 2))), len(delays), 2)
     fallbacks = [model for model in options.get("fallback_models", [])
                  if isinstance(model, str) and re.fullmatch(r"gemini-[\w.-]+", model) and model != start_model]
-    models = [start_model] + list(dict.fromkeys(fallbacks))[:2]
+    models = [start_model] + list(dict.fromkeys(fallbacks))[:3]
     last_error = None
-    deadline = min(deadline or float("inf"), time.monotonic() + 65)
+    deadline = min(deadline or float("inf"), time.monotonic() + 70)
     for index, model in enumerate(models):
         for attempt in range(1 + (retries if index == 0 else 0)):
             remaining = deadline - time.monotonic()
