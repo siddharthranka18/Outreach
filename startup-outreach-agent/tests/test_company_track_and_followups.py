@@ -45,8 +45,8 @@ def test_first_touch_uses_track_evidence_over_candidate_interests(monkeypatch):
         seen.append(facts)
         body = (
             "CircuitHub builds software for PCB supply chains. "
-            "My Node.js Notification Engine uses Redis workers to process events. "
-            "Would it help if I tackled a small test task?"
+            "I've used Node.js and Redis workers to process events. "
+            "Are you considering software engineering interns?"
         )
         return "Internship enquiry", body
 
@@ -54,8 +54,10 @@ def test_first_touch_uses_track_evidence_over_candidate_interests(monkeypatch):
     draft = generate_email_draft(OutreachRoute("CircuitHub", "Enquiry", "Software intern"),
                                  CandidateProfile.load(), enquiry_context="CircuitHub builds PCB supply chain software.",
                                  company_track="backend_systems")
-    assert [project["name"] for project in seen[0]["verified_projects"]] == [
-        "Smart Airport Ride Pooling Backend", "Notification Engine",
+    assert seen[0]["verified_work"] == [
+        {"description": project.description, "technologies": project.technologies}
+        for project in CandidateProfile.load().projects
+        if project.title in {"Smart Airport Ride Pooling Backend", "Notification Engine"}
     ]
     assert "SehatSaathi" not in draft.body and "—" not in draft.body
 
@@ -87,8 +89,9 @@ def test_combined_company_crawl_saves_track_and_passes_it_to_cards(db_session, t
 
     monkeypatch.setenv("GEMINI_API_KEY", "test")
     monkeypatch.setattr("startup_agent.email_drafts._request_gemini_draft", lambda *args: (
-        "Internship enquiry", "Your dashboard helps local merchants. I built KarigarFlow with React. Can I share a sample?",
+        "Internship enquiry", "Your dashboard helps local merchants. I've built inventory tools with React. "
+        "Do you have any software engineering internships coming up?",
     ))
     card, = cold_enquiry_cards(leads, profile, set(), [], settings=settings)
     assert card["draft"]["company_track"] == "fullstack"
-    assert "KarigarFlow" in card["draft"]["body"]
+    assert "inventory tools with React" in card["draft"]["body"]

@@ -124,8 +124,8 @@ def test_gemini_retries_and_validates_fallback(monkeypatch, code):
             return httpx.Response(code)
         payload = kw["json"]
         assert payload["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
-        body = ("Your PCB tools serve manufacturers. I built a Notification Engine using Redis. "
-                "Would you be open to a small test task?")
+        body = ("Your PCB tools serve manufacturers. I've used Redis to process events in the background. "
+                "Are you considering software engineering interns?")
         return httpx.Response(200, json={"candidates": [{"finishReason": "STOP", "content": {
             "parts": [{"text": json.dumps({"subject": "Software internship", "body": body})}],
         }}]})
@@ -137,7 +137,7 @@ def test_gemini_retries_and_validates_fallback(monkeypatch, code):
     }})
     draft = generate_email_draft(OutreachRoute("Tiny Studio", "Enquiry", "Intern"), CandidateProfile.load(),
                                 settings=settings, enquiry_context="Tiny Studio builds PCB tools.")
-    assert "Notification Engine" in draft.body
+    assert "used Redis" in draft.body
     assert calls == ["gemini-3.1-flash-lite"] * 3 + ["gemini-2.5-flash-lite"]
     assert sleeps == [2, 6]
 

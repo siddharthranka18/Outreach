@@ -70,8 +70,10 @@ def test_company_on_a_recruiting_platform_is_not_an_agency():
 def test_first_touch_retries_once(monkeypatch, corrects_draft):
     monkeypatch.setenv("GEMINI_API_KEY", "test-key")
     route = OutreachRoute("Tiny Studio", "Internship enquiry", "Software internship enquiry")
-    body = BODY.split("\n\n")[1]
-    bad = ("Internship", "Given your work, I am eager to apply.")
+    body = ("I'm a third-year CSE student, and I wanted to ask about software engineering internships.\n\n"
+            "Your developer tools make it easier to query internal documents. I've used FastAPI and Qdrant "
+            "to retrieve relevant passages, and I'd be glad to chat if there's a fit.")
+    bad = ("Internship", "Given your work, I built SehatSaathi. Would a 48-hour test task help?")
     with patch("startup_agent.email_drafts._request_gemini_draft",
                side_effect=[bad, (SUBJECT, body) if corrects_draft else bad]) as request:
         def generate():
@@ -79,11 +81,11 @@ def test_first_touch_retries_once(monkeypatch, corrects_draft):
                                         enquiry_context="Tiny Studio builds RAG tools for querying internal documents with Qdrant.")
 
         if corrects_draft:
-            assert generate().body == BODY
+            assert body in generate().body
         else:
-            with pytest.raises(DraftFactError, match="Missing named project"):
+            with pytest.raises(DraftFactError, match="Leave out timed tests"):
                 generate()
     assert request.call_count == 2
     retry_prompt = request.call_args.args[2]
     assert "Contained banned phrase 'given your work'." in retry_prompt
-    assert "Missing named project. Include one of: SehatSaathi" in retry_prompt
+    assert "Describe relevant work without naming portfolio projects." in retry_prompt
