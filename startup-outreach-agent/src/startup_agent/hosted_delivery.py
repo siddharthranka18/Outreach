@@ -666,7 +666,7 @@ def publish_hosted_shortlist(session: Session, settings: Settings, *, enquiries_
     )
     # Contact research precedes ranking, liveness checks and draft generation.
     candidates = enquiry_candidates(session, settings, profile, history=history, upgrades_ready=upgrades_ready,
-                                    deadline=deadline - 330 if deadline else None, shadow=shadow)
+                                    deadline=deadline - 260 if deadline else None, shadow=shadow)
     if not any(source.name == "enquiry_research" and not source.enabled for source in settings.sources):
         spreadsheet = spreadsheet_enquiry_candidates(session, settings)
         spreadsheet_domains = {lead["domain"] for lead in spreadsheet}

@@ -44,7 +44,7 @@ def test_hosted_daily_leaves_shortlist_and_funnel_to_delivery(monkeypatch, isola
     monkeypatch.setattr("startup_agent.main.publish_hosted_shortlist", publish)
     monkeypatch.setattr("startup_agent.main.source_funnel", unexpected_funnel)
     assert main(["--hosted-daily"]) == 0
-    assert deadlines["delivery"] - deadlines["discovery"] == 440
+    assert deadlines["delivery"] - deadlines["discovery"] == 470
 
 
 def test_discovery_base_contract() -> None:

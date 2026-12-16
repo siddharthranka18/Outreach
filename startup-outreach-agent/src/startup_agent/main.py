@@ -295,7 +295,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.discover or args.telegram_daily or args.hosted_daily:
             print("\n>>> Launching multi-source discovery pipeline...")
             deadline = time.monotonic() + 1130 if args.hosted_daily and settings.career_ops_upgrades.get("enabled") else None
-            summary = run_discovery_pipeline(settings=settings, deadline=deadline - 440 if deadline else None)
+            # Reserve time for persisting discovery results and researching employer contacts.
+            summary = run_discovery_pipeline(settings=settings, deadline=deadline - 470 if deadline else None)
             print_discovery_report(summary)
             session_factory = create_session_factory(create_db_engine(settings.database_url))
             # Hosted delivery calculates the funnel from its final shortlist.
