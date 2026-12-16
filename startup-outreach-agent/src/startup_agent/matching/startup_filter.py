@@ -1,6 +1,7 @@
 """Deterministic company-size targeting for small-startup opportunities."""
 
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 import re
 from typing import Optional
@@ -15,6 +16,8 @@ from startup_agent.utils.normalizers import normalize_name
 
 
 EXCLUDED_AGENCY = "excluded_agency"
+SEED_SIZE_SOURCE = "verified_seed_provenance"
+EARLY_ROUND = re.compile(r"(?:pre[- ]?seed|seed|angel)(?: round)?", re.I)
 FOUNDER_POST_UNVERIFIED = "founder_post_unverified"
 STUDENT_POST = re.compile(r"\b(?:interns?|internships?|students?)\b", re.I)
 AGENCY_PATTERN = re.compile(
@@ -56,6 +59,41 @@ def early_funding_size_unknown(company):
         return False
     return bool(re.fullmatch(r"(?:pre[- ]?seed|seed)(?: round)?(?: \([A-Z]\d{2}\))?",
                              company.funding_stage.strip(), re.I))
+
+
+def seed_funding_date(stage: str, amount: str, reported: date) -> date | None:
+    """Accept recent early rounds with an undisclosed amount or a supported USD amount."""
+    if not EARLY_ROUND.fullmatch(stage.strip()):
+        return None
+    amount = amount.strip().casefold().replace(",", "")
+    if amount in {"", "undisclosed", "not disclosed", "n/a", "-"}:
+        return reported
+    match = re.fullmatch(r"(?:us\$|\$|usd\s*)?\s*(\d+(?:\.\d+)?)\s*(million|mn|m|billion|bn|b|k)?", amount)
+    if not match:
+        return None
+    value, unit = match.groups()
+    factor = {None: 1, "k": 1_000, "m": 1_000_000, "mn": 1_000_000, "million": 1_000_000,
+              "b": 1_000_000_000, "bn": 1_000_000_000, "billion": 1_000_000_000}[unit]
+    return reported if float(value) * factor <= 8_000_000 else None
+
+
+def enquiry_size(sizes, seed_verified_on: date | None, *, company_name: str, website: str,
+                 max_employees: int = 200, today: date | None = None) -> tuple[str | None, str | None]:
+    """Apply the seed exception only to outreach, without storing an inferred headcount."""
+    if is_recruitment_agency(company_name, website):
+        return None, None
+    size_filter = StartupEligibilityFilter(min(200, max_employees))
+    known = [str(size) for size in sizes if size and size_filter._parse_employee_count(str(size))[0] is not None]
+    if known:
+        if any(size_filter.evaluate(size).status != StartupEligibilityStatus.ELIGIBLE for size in known):
+            return None, None
+        # Use the broadest band so conflicting evidence cannot unlock a generic inbox.
+        return max(known, key=lambda size: (size_filter._parse_employee_count(size)[1],
+                                            -size_filter._parse_employee_count(size)[0])), None
+    today = today or datetime.now(timezone.utc).date()
+    if seed_verified_on and today - timedelta(days=30) <= seed_verified_on <= today and max_employees >= 50:
+        return "2-50", SEED_SIZE_SOURCE
+    return None, None
 
 
 class StartupEligibilityStatus(str, Enum):

@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from bs4 import BeautifulSoup
 from startup_agent.discovery.base import BaseDiscoverySource,DiscoveryResult
 from startup_agent.models.company import Company
+from startup_agent.matching.startup_filter import seed_funding_date
 from startup_agent.utils.http_client import HttpClient
 from startup_agent.utils.normalizers import normalize_name
 
@@ -15,6 +16,8 @@ logger=logging.getLogger(__name__)
 STAGE=re.compile(r'\b(pre[- ]seed|seed|angel|series[- ]a)\b',re.I)
 TECH=re.compile(r'\b(AI|ML|SaaS|devtools|fintech|healthtech|deeptech|deep.tech|software|developer tools)\b',re.I)
 EXCLUDED={'linkedin.com','twitter.com','x.com','facebook.com','youtube.com','crunchbase.com','inc42.com','yourstory.com','entrackr.com'}
+FUNDING_AMOUNT = re.compile(r"(?:US\$|\$|USD\s*|Rs\.?\s*|INR\s*|₹|€|£)\s*\d[\d,.]*"
+                            r"(?:\s*(?:million|billion|mn|bn|crore|cr|lakhs?|[mbk])\b)?", re.I)
 
 
 def resolve_funding_company(title,page,employers):
@@ -32,7 +35,7 @@ def resolve_funding_company(title,page,employers):
     for a in page.select('a[href]'):
         parsed=urlsplit(a['href']);host=(parsed.hostname or '').removeprefix('www.')
         label=normalize_name(a.get_text(' ',strip=True))
-        if parsed.scheme=='https' and not parsed.username and host not in EXCLUDED and label and label==normalize_name(candidate):
+        if parsed.scheme=='https' and not parsed.username and host and host not in EXCLUDED and label and label==normalize_name(candidate):
             return candidate,host,{},stage.group(1)
     return None
 
@@ -66,9 +69,11 @@ class FundingFeedSource(BaseDiscoverySource):
                 result=resolve_funding_company(title,page,self.employers)
                 if not result:continue
                 name,domain,e,stage=result
+                amount = FUNDING_AMOUNT.search(title) or FUNDING_AMOUNT.search(page.get_text(' ', strip=True)[:600])
                 companies[domain]=Company(company_name=name,website='https://'+domain,
                     source_name=self.name,source_url=link,employee_count=e.get('employee_count'),
-                    funding_stage=stage,careers_url=e.get('careers_url') or 'https://'+domain+'/careers',location='India')
+                    funding_stage=stage,careers_url=e.get('careers_url') or 'https://'+domain+'/careers',location='India',
+                    seed_verified_on=seed_funding_date(stage, amount[0] if amount else '', posted.date()))
             except Exception as exc:logger.warning('%s article unavailable (%s)',self.name,type(exc).__name__)
         # Unknown-size funding companies are stored for research but still fail every outreach size gate.
         return DiscoveryResult(companies=list(companies.values()))

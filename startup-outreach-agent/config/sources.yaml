@@ -4,6 +4,19 @@ zero_key_discovery:
   google_alerts:
     enabled: true
     max_items_per_feed: 25
+    # Put actual Google Alerts RSS URLs here only for private configurations.
+    # On Oracle, use data/processed/google_alerts_feeds.json, a JSON array of URLs.
+    # Create the alerts with Region India and Deliver to RSS feed. Copy their feed URLs
+    # (https://www.google.com/alerts/feeds/<user_id>/<feed_id>) into that array.
+    # Starter queries for the Google Alerts search box:
+    # site:linkedin.com/posts "#hiring" ("backend intern" OR "software intern") India
+    # site:linkedin.com/posts "#hiring" ("AI intern" OR "RAG" OR "LLM") India
+    # site:linkedin.com/posts "hiring" ("FastAPI" OR "Node.js") "intern" India
+    # site:remoterocketship.com/country/india ("intern" OR "junior" OR "entry") ("backend" OR "python" OR "node" OR "AI")
+    # site:remoterocketship.com ("FastAPI" OR "LangGraph" OR "RAG") ("India" OR "Worldwide")
+    # site:peerlist.io ("intern" OR "internship") ("backend" OR "AI" OR "full stack")
+    # site:jobs.ashbyhq.com "intern" ("India" OR "Remote") ("Python" OR "Node")
+    # site:boards.greenhouse.io "intern" ("India" OR "Remote") ("backend" OR "AI")
     feeds: []
   gemini_web_search:
     enabled: true
@@ -24,6 +37,8 @@ zero_key_discovery:
 
 career_ops_upgrades:
   enabled: true
+  lead_recovery: {enabled: true}
+  weekly_ats_registry: {enabled: true}
   stretch_backfill: {enabled: true, application_target: 10, max_company_employees: 100}
   api_liveness_check:
     enabled: true
@@ -119,7 +134,7 @@ sources:
     enabled: true
     options:
       batches: [W24, S24, F24, W25, S25, F25, W26, S26, F26]
-    description: Weekly bounded directory pagination; India/remote companies up to 100 staff including non-hiring startups.
+    description: Weekly directory sample of India/remote companies up to 200 staff, including non-hiring startups and recent batches with unpublished headcount.
   - {name: ats_freshteam, display_name: Freshteam, type: ats_platform, enabled: true, description: Observed employer jobs pages with public JobPosting JSON-LD.}
   - name: simplify_summer2027
     display_name: SimplifyJobs Summer 2027
@@ -127,6 +142,18 @@ sources:
     enabled: true
     url: https://raw.githubusercontent.com/SimplifyJobs/Summer2027-Internships/dev/.github/scripts/listings.json
     description: Active visible internships with explicit India/worldwide permission; known employer evidence required.
+  - name: simplify_new_grad
+    display_name: SimplifyJobs New Grad employer boards
+    type: github_board_leads
+    enabled: true
+    url: https://raw.githubusercontent.com/SimplifyJobs/New-Grad-Positions/dev/.github/scripts/listings.json
+    description: Finds public ATS boards at verified small employers for internship enquiries and current local jobs.
+  - name: zapply_internships
+    display_name: Zapply 2027 employer boards
+    type: github_board_leads
+    enabled: true
+    url: https://raw.githubusercontent.com/zapplyjobs/Internships-2027/main/README.md
+    description: Resolves a bounded set of public ATS links for already verified small employers.
   - name: we_work_remotely
     display_name: We Work Remotely
     type: community_feed
@@ -167,9 +194,9 @@ sources:
   - name: funding_entrackr
     display_name: Entrackr funding
     type: funding_feed
-    enabled: false
-    url: https://entrackr.com/feed/
-    description: Feed returned 404; no working feed verified.
+    enabled: true
+    url: https://entrackr.com/rss
+    description: Official public RSS for early-stage technology funding announcements.
   - name: funding_ceodekho
     display_name: CEO Dekho funding
     type: funding_feed
@@ -248,17 +275,17 @@ sources:
   - name: vc_nexus
     display_name: Nexus portfolio
     type: vc_portfolio
-    enabled: false
-    url: https://jobs.nexusvp.com
-    options: {provider: consider, max_pages: 3}
-    description: Disabled until public page connects and protocol is verified.
+    enabled: true
+    url: https://consider.com/boards/vc/nexus-venture-partners
+    options: {provider: consider, max_pages: 2, location_queries: [[India], [Worldwide]]}
+    description: Public Consider portfolio search for India and worldwide roles.
   - name: vc_accel
     display_name: Accel portfolio
     type: vc_portfolio
-    enabled: false
-    url: https://jobs.accel.com
-    options: {provider: getro}
-    description: Public page blocked (403); no verified keyless search. Do not enable yet.
+    enabled: true
+    url: https://consider.com/boards/vc/accel
+    options: {provider: consider, max_pages: 2, location_queries: [[India], [Worldwide]]}
+    description: Public Consider portfolio search for India and worldwide roles.
   - name: vc_gc
     display_name: General Catalyst portfolio
     type: vc_portfolio
@@ -269,10 +296,10 @@ sources:
   - name: vc_blume
     display_name: Blume portfolio
     type: vc_portfolio
-    enabled: false
-    url: https://jobs.blume.vc
-    options: {provider: getro}
-    description: Public page blocked (403); no verified keyless search. Do not enable yet.
+    enabled: true
+    url: https://consider.com/boards/vc/blume
+    options: {provider: consider, max_pages: 2, location_queries: [[India], [Worldwide]]}
+    description: Public Consider portfolio search for India and worldwide roles.
   - name: "reviewed_careers"
     display_name: "Reviewed Startup Careers"
     type: "employer_careers"

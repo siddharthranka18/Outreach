@@ -453,7 +453,7 @@ def test_pipeline_auto_expands_small_startup_ats_board(db_session: Session) -> N
     assert summary.ats_boards_expanded == 1
     assert summary.ats_jobs_enriched == 1
     assert summary.jobs_inserted == 2
-    requested_url = mock_client.get.call_args.args[0]
+    requested_url = mock_client.get.call_args_list[0].args[0]
     assert requested_url.endswith("/synthetica")
 
 

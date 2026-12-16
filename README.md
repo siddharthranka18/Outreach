@@ -52,7 +52,16 @@ The hosted workflow checks reviewed companies, existing discovery results, and a
 
 The digest can rotate through Google Search queries using the existing Gemini key. Discovery and draft generation have separate time limits. Draft generation retries rate limits and service outages, then tries the configured fallback models. Google Search grounding is subject to the Gemini project's quota and pricing.
 
-To add Google Alerts, create hiring alerts at [Google Alerts](https://www.google.com/alerts) and choose **RSS feed** under **Deliver to**. On the machine running discovery, put the feed URLs in `startup-outreach-agent/data/processed/google_alerts_feeds.json` as a JSON list of strings. The file is ignored by Git. Keep its URLs private. The job digest drops postings older than 10 days and reports the count as `expired_by_age`.
+To add Google Alerts, use the eight starter queries in [sources.yaml](startup-outreach-agent/config/sources.yaml). In [Google Alerts](https://www.google.com/alerts), set **Region** to India and **Deliver to** to RSS feed. On the machine running discovery, save the actual feed URLs in `startup-outreach-agent/data/processed/google_alerts_feeds.json` as a JSON list of strings. The file is ignored by Git. The runner combines it with configured feed URLs and omits private URLs from its logs. The job digest drops postings older than 10 days and reports the count as `expired_by_age`.
+
+### Lead recovery in the hosted digest
+
+- The public Consider boards for Nexus, Accel, and Blume run India and worldwide searches. Inc42, YourStory, and Entrackr supply funding leads. The Entrackr adapter uses its official `/rss` endpoint.
+- Recent verified seed-round evidence or a recent YC batch can qualify a company with unknown size for contact research. The inferred `2-50` band applies only to enquiries and eligible employer board checks. Confirmed company size continues to control direct job cards.
+- A public same-domain recruiting address in a current technical posting can support an internship enquiry when the role asks for one or two years of experience. Matching job cards take priority. The contact's source remains visible for Telegram approval.
+- The runner imports bounded samples weekly and selects up to 40 eligible registry boards, oldest checks first. [Career Ops employer data](https://github.com/career-ops-hq/career-ops/tree/main/employers) · [mherzog4 board registry](https://github.com/mherzog4/job-boards)
+- A foreign listing can reveal a board while retaining its original geography. [SimplifyJobs New Grad](https://github.com/SimplifyJobs/New-Grad-Positions) · [Zapply 2027 internships](https://github.com/zapplyjobs/Internships-2027)
+- Apply the latest Alembic migration on the Oracle VM before running the updated digest. The new tables and columns hold funding evidence, published JD contacts, and board check dates.
 
 ### Morning application review
 

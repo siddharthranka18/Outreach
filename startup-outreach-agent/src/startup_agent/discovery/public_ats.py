@@ -14,6 +14,50 @@ WORKDAY_SITE = re.compile(r"[A-Za-z0-9_-]{1,100}")
 WORKDAY_PATH = re.compile(r"/job/(?:[A-Za-z0-9._~%()-]+/)*[A-Za-z0-9._~%()-]+")
 
 
+def jobposting_nodes(page):
+    def walk(value):
+        if isinstance(value, list):
+            for entry in value:
+                yield from walk(entry)
+        elif isinstance(value, dict):
+            types = value.get("@type", [])
+            if types == "JobPosting" or isinstance(types, list) and "JobPosting" in types:
+                yield value
+            for key in ("@graph", "itemListElement", "item"):
+                if key in value:
+                    yield from walk(value[key])
+
+    for script in page.select('script[type="application/ld+json"]'):
+        try:
+            yield from walk(json.loads(script.string or script.get_text()))
+        except (TypeError, ValueError):
+            continue
+
+
+def schema_remote_location(posting):
+    def names(requirements):
+        if isinstance(requirements, str):
+            yield requirements.strip().casefold()
+        elif isinstance(requirements, list):
+            for requirement in requirements:
+                yield from names(requirement)
+        elif isinstance(requirements, dict):
+            for key in ("name", "addressCountry", "address"):
+                yield from names(requirements.get(key))
+
+    location_types = posting.get("jobLocationType") or []
+    if isinstance(location_types, str):
+        location_types = [location_types]
+    if not isinstance(location_types, list) or "TELECOMMUTE" not in location_types:
+        return None
+    eligible = set(names(posting.get("applicantLocationRequirements")))
+    if eligible & {"in", "ind", "india"}:
+        return "Remote / India"
+    if eligible & {"worldwide", "anywhere", "anywhere in the world", "global"}:
+        return "Remote / Worldwide"
+    return None
+
+
 def workday_target(url):
     parsed = urlsplit(url)
     if parsed.scheme != "https" or not WORKDAY_HOST.fullmatch(parsed.netloc):
@@ -142,10 +186,9 @@ def fetch_public_ats(target, client):
             rows.append((details["jobOpeningName"], details.get("jobOpeningShareUrl") or f"https://{board}.bamboohr.com/careers/{identifier}",
                 location, details.get("description"), details.get("employmentStatusLabel"), identifier))
     elif platform == "freshteam":
-        from startup_agent.discovery.structured_jobs import jobposting_nodes
         root = f"https://{board}.freshteam.com/jobs"
         page = BeautifulSoup(client.get(root).text, "html.parser")
-        postings = jobposting_nodes(page)
+        postings = list(jobposting_nodes(page))
         # Some employer lists link to individual pages containing the JSON-LD.
         for link in list(dict.fromkeys(a["href"] for a in page.select('a[href]')
                     if re.fullmatch(r"(?:https://"+re.escape(board)+r"\.freshteam\.com)?/jobs/[A-Za-z0-9_-]+(?:/[^?#]*)?", a["href"])))[:30]:
@@ -184,6 +227,6 @@ def fetch_public_ats(target, client):
             continue
         jobs[key] = Job(job_title=title, job_url=url, company_name=target["company_name"],
             company_website=target["website"], source_name=f"{platform}:{board}",
-            location=location or None, description=text(description) or None,
+            location=location or None, description=text(description) or None, raw_text=description,
             employment_type=employment, source_job_id=str(identifier) if identifier else None, status="open")
     return list(jobs.values())

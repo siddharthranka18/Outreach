@@ -2,6 +2,7 @@
 import json
 import re
 from bs4 import BeautifulSoup
+from startup_agent.discovery.andhra_startup_map import _is_target_role
 from startup_agent.discovery.structured_jobs import StructuredBoardSource,parse_posting,jobposting_nodes,EARLY
 from startup_agent.discovery.base import DiscoveryResult
 from startup_agent.utils.normalizers import normalize_name
@@ -56,10 +57,13 @@ class IndiaBoardSource(StructuredBoardSource):
                 if result:
                     c,j=result;j.experience_level=row.get('experience');companies[c.website]=c;jobs[j.job_url]=j
         else:
-            urls=list(dict.fromkeys(a['href'] for a in page.select('a[href]') if '/job/' in a['href']
-                and EARLY.search(a.get_text(' ',strip=True)+' '+a['href'])))
+            urls = {}
+            for link in page.select('a[href*="/job/"]'):
+                label = (link.get_text(' ', strip=True) + ' ' + link['href']).replace('-', ' ')
+                if _is_target_role(label) or EARLY.search(label):
+                    urls[link['href']] = bool(EARLY.search(label))
             from urllib.parse import urljoin,urlsplit
-            for path in urls[:max(1,min(30,int(self.options.get('max_details',30))))]:
+            for path in sorted(urls, key=lambda url: not urls[url])[:max(1,min(30,int(self.options.get('max_details',30))))]:
                 url=urljoin(self.url,path)
                 if urlsplit(url).hostname!='cutshort.io':continue
                 try:
@@ -73,7 +77,7 @@ class IndiaBoardSource(StructuredBoardSource):
                         if size and '-' in size:
                             lo,hi=size.split('-',1);employer['numberOfEmployees']={'minValue':int(lo),'maxValue':int(hi)}
                         posting['hiringOrganization']=employer
-                        result=parse_posting(posting,self.name,url,self.employers)
+                        result=parse_posting(posting,self.name,url,self.employers,include_experienced=True)
                         if result:
                             c,j=result;companies[c.website]=c;jobs[j.job_url]=j
                 except Exception:

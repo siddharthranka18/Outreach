@@ -1,13 +1,14 @@
 """Public JobPosting JSON-LD parsing shared by employer and Indian boards."""
-import json
 import logging
 import re
+import time
 from datetime import datetime,timezone
 from urllib.parse import urlsplit, urljoin
 from bs4 import BeautifulSoup
 from startup_agent.discovery.base import BaseDiscoverySource, DiscoveryResult
 from startup_agent.discovery.andhra_startup_map import _is_target_role
 from startup_agent.discovery.portfolio import india_location
+from startup_agent.discovery.public_ats import jobposting_nodes, schema_remote_location
 from startup_agent.models.company import Company
 from startup_agent.models.job import Job
 from startup_agent.utils.http_client import HttpClient
@@ -16,29 +17,14 @@ from startup_agent.utils.normalizers import normalize_name
 logger = logging.getLogger(__name__)
 EARLY = re.compile(r"\b(?:intern(?:ship)?|junior|fresher|entry[- ]level|new[- ]grad)\b", re.I)
 
-def jobposting_nodes(page):
-    def walk(item):
-        if isinstance(item, list):
-            for child in item: yield from walk(child)
-        elif isinstance(item, dict):
-            if item.get("@type") == "JobPosting": yield item
-            for key in ("@graph", "itemListElement", "item"):
-                if key in item: yield from walk(item[key])
-    nodes = []
-    for node in page.select('script[type="application/ld+json"]'):
-        try: nodes.extend(walk(json.loads(node.string or node.get_text())))
-        except (ValueError, TypeError): continue
-    return nodes
-
-
-def parse_posting(row, source_name, source_url, employers, paid_only=False):
+def parse_posting(row, source_name, source_url, employers, paid_only=False, *, include_experienced=False):
     if row.get('validThrough'):
         try:
             if datetime.fromisoformat(row['validThrough'].replace('Z','+00:00')).replace(tzinfo=None) < datetime.now(timezone.utc).replace(tzinfo=None):return None
         except ValueError:pass
     title = row.get("title") or ""
     description = BeautifulSoup(row.get("description") or "", "html.parser").get_text(" ",strip=True)
-    if not _is_target_role(title) or not EARLY.search(title): return None
+    if not _is_target_role(title) or not (include_experienced or EARLY.search(title)): return None
     if re.search(r"unpaid|campus ambassador|commission.only|training (?:fee|program)", title+" "+description, re.I): return None
     if paid_only:
         salary = row.get("baseSalary") or {}
@@ -60,7 +46,7 @@ def parse_posting(row, source_name, source_url, employers, paid_only=False):
     requirements = row.get("applicantLocationRequirements") or []
     if isinstance(requirements,dict): requirements=[requirements]
     places.extend(str(r.get("name", "")) for r in requirements)
-    label = india_location(" / ".join(places).replace(" IN", " India"))
+    label = schema_remote_location(row) or india_location(" / ".join(places).replace(" IN", " India"))
     if not label: return None
     org = row.get("hiringOrganization") or {}
     name = org.get("name") or ""
@@ -79,7 +65,7 @@ def parse_posting(row, source_name, source_url, employers, paid_only=False):
     size=evidence.get("employee_count") or size
     company=Company(company_name=name,website="https://"+domain,source_name=source_name,source_url=source_url,employee_count=size)
     job=Job(job_title=title,job_url=row.get("url") or source_url,company_name=name,company_website=company.website,
-            source_name=source_name,description=description,location=label,
+            source_name=source_name,description=description,raw_text=row.get("description"),location=label,
             employment_type=', '.join(row['employmentType']) if isinstance(row.get('employmentType'),list) else row.get("employmentType"),status="open")
     return company,job
 
@@ -92,6 +78,7 @@ class StructuredBoardSource(BaseDiscoverySource):
         self.fetched_count=0
 
     def discover(self):
+        self.http_client.deadline = min(self.http_client.deadline or float("inf"), time.monotonic() + 60)
         page=BeautifulSoup(self.http_client.get(self.url).text,"html.parser")
         pages=[(self.url,page)]
         pattern=self.options.get("detail_pattern", r"/jobs?/")

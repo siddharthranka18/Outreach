@@ -2,6 +2,7 @@
 
 import argparse
 from collections import Counter, defaultdict
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -12,12 +13,13 @@ import yaml
 
 from startup_agent.config.settings import Settings
 from startup_agent.database.engine import create_db_engine
-from startup_agent.database.models import AtsBoardModel, CompanyModel
+from startup_agent.database.models import AtsBoardModel, CompanyModel, JobModel
 from startup_agent.database.repositories import _is_indirect_company_url
 from startup_agent.database.session import create_session_factory
 from startup_agent.discovery.direct_ats import extract_ats_target
 from startup_agent.discovery.public_ats import PLATFORMS, workday_endpoints
 from startup_agent.matching.startup_filter import StartupEligibilityFilter, StartupEligibilityStatus
+from startup_agent.matching.startup_filter import is_recruitment_agency
 from startup_agent.utils.http_client import HttpClient
 from startup_agent.utils.normalizers import normalize_name
 
@@ -130,7 +132,10 @@ def _size_index(session, size_evidence):
             by_name[company.normalized_name].add(domain)
     for domain, evidence in size_evidence.items():
         if evidence.get("employee_count"):
-            by_domain[domain] = str(evidence["employee_count"])
+            current = by_domain.get(domain)
+            size_filter = StartupEligibilityFilter(200)
+            if not current or size_filter.evaluate(current).status == StartupEligibilityStatus.ELIGIBLE:
+                by_domain[domain] = str(evidence["employee_count"])
         if evidence.get("company_name"):
             by_name[normalize_name(evidence["company_name"])].add(domain)
     return by_domain, by_name
@@ -154,17 +159,25 @@ def _resolve_employer(name, domain, by_domain, by_name):
 
 
 def import_registry(session, source, size_evidence):
+    rows = (item for data in _source_documents(source) for item in _registry_rows(data))
+    return import_registry_rows(session, rows, size_evidence)
+
+
+def import_registry_rows(session, rows, size_evidence, platforms=IMPORTABLE):
     by_domain, by_name = _size_index(session, size_evidence)
     entries = {}
-    for data in _source_documents(source):
-        for item in _registry_rows(data):
-            if "active" in item and item.get("active") is not True:
-                continue
-            for platform, token, name, domain, url in _board_entries(item):
+    for item in rows:
+        if "active" in item and item.get("active") is not True:
+            continue
+        for platform, token, name, domain, url in _board_entries(item):
+            if platform in platforms and not is_recruitment_agency(name, domain):
                 entries.setdefault((platform, token), (name, domain, url))
     result = Counter()
     for (platform, token), (name, domain, url) in entries.items():
         domain, _, status = _resolve_employer(name, domain, by_domain, by_name)
+        if status == "ineligible":
+            result[status] += 1
+            continue
         board = session.get(AtsBoardModel, (platform, token))
         if board is not None and board.size_status == "eligible" and board.website and board.website != (
             f"https://{domain}" if domain else None
@@ -181,13 +194,27 @@ def import_registry(session, source, size_evidence):
     return result
 
 
-def registry_targets(session, size_evidence, platforms):
+def registry_targets(session, size_evidence, platforms, *, limit=40):
     by_domain, by_name = _size_index(session, size_evidence)
-    for board in session.scalars(select(AtsBoardModel).where(AtsBoardModel.company_name.is_not(None))):
-        if board.platform not in platforms:
+    quiet_cutoff = (datetime.now(timezone.utc) - timedelta(days=7)).replace(tzinfo=None)
+    preferred_names = {name for title, location, name in session.execute(
+        select(JobModel.job_title, JobModel.location, CompanyModel.normalized_name).join(CompanyModel)
+        .where(JobModel.status == "open")) if re.search(r"\b(?:india|remote|backend|ai)\b", f"{title} {location or ''}", re.I)}
+    boards = sorted(session.scalars(select(AtsBoardModel).where(AtsBoardModel.company_name.is_not(None))),
+                    key=lambda board: ((board.last_polled_at or datetime.min).replace(tzinfo=None),
+                                       normalize_name(board.company_name) not in preferred_names,
+                                       board.platform, board.board_token))
+    remaining = max(0, min(40, limit))
+    for board in boards:
+        if not remaining:
+            return
+        if (board.platform not in platforms or board.board_status == "paused_failing" or
+                board.board_status == "paused_quiet" and board.last_success_at and
+                board.last_success_at.replace(tzinfo=None) >= quiet_cutoff):
             continue
         domain, size, status = _resolve_employer(board.company_name, _domain(board.website), by_domain, by_name)
-        if status == "eligible":
+        if status == "eligible" and not is_recruitment_agency(board.company_name, domain):
+            remaining -= 1
             yield {
                 "platform": board.platform, "board_token": board.board_token,
                 "company_name": board.company_name, "website": f"https://{domain}",

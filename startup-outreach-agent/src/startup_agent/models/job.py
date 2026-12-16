@@ -37,6 +37,7 @@ class Job:
         default_factory=lambda: datetime.now(timezone.utc)
     )
     public_contact_email: Optional[str] = None
+    raw_text: Optional[str] = None
 
     def __post_init__(self) -> None:
         """Validate required fields."""

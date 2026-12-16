@@ -24,10 +24,12 @@ from startup_agent.discovery.portfolio import PortfolioDiscoverySource
 from startup_agent.discovery.hn_hiring import HnHiringDiscoverySource
 from startup_agent.discovery.remote_feeds import FEEDS, RemoteFeedDiscoverySource
 from startup_agent.discovery.andhra_startup_map import AndhraStartupMapDiscoverySource
+from startup_agent.discovery.ats_registry_seed import seed_weekly_registry
 from startup_agent.discovery.direct_ats import DirectAtsDiscoverySource, extract_ats_target
 from startup_agent.discovery.hasjob import HasjobDiscoverySource
 from startup_agent.discovery.himalayas import HimalayasDiscoverySource
 from startup_agent.discovery.remotive import RemotiveDiscoverySource
+from startup_agent.discovery.jd_contacts import save_jd_contacts
 from startup_agent.discovery.venomics import VenomicsDiscoverySource
 from startup_agent.discovery.reviewed_careers import ReviewedCareersDiscoverySource
 from startup_agent.discovery.freehire import FreehireDiscoverySource, verify_freehire_jobs
@@ -46,7 +48,7 @@ from startup_agent.matching.startup_filter import (
 from startup_agent.utils.http_client import HttpClient
 from startup_agent.funnel import funnel_source
 from startup_agent.discovery.board_tracking import BoardHealth, remember_boards, stored_targets, sweep_stale
-from startup_agent.discovery.community_feeds import CommunityFeedSource
+from startup_agent.discovery.community_feeds import CommunityFeedSource, GithubBoardLeadSource
 from startup_agent.discovery.india_boards import IndiaBoardSource
 from startup_agent.discovery.structured_jobs import StructuredBoardSource
 from startup_agent.discovery.funding_feeds import FundingFeedSource
@@ -166,6 +168,8 @@ class DiscoveryPipeline:
                 adapters.append(JobOpportunitiesSource(employers))
             elif src.type == "community_feed":
                 adapters.append(CommunityFeedSource(src.name,src.url,employers))
+            elif src.type == "github_board_leads":
+                adapters.append(GithubBoardLeadSource(src.name, src.url, employers))
             elif src.type == "india_board":
                 adapters.append(IndiaBoardSource(src.name,src.url,employers,src.options))
             elif src.type == "structured_board":
@@ -173,7 +177,8 @@ class DiscoveryPipeline:
             elif src.type == "funding_feed":
                 adapters.append(FundingFeedSource(src.name,src.url,employers,src.options))
             elif src.name == "yc_seed":
-                adapters.append(YCombinatorDiscoverySource(name=src.name, max_companies=100,max_employees=100,
+                adapters.append(YCombinatorDiscoverySource(name=src.name, max_companies=100,
+                    max_employees=min(200, self.startup_filter.max_employees),
                     include_jobs=False,include_non_hiring=True,max_pages=8,batches=src.options.get('batches'),
                     target_region_groups=[['India'],['Fully Remote']],
                     seed_state_path=self.settings.data_dir/'processed/yc_seed_checked_at.txt'))
@@ -319,6 +324,13 @@ class DiscoveryPipeline:
                 with factory() as lookup_session:
                     self.board_health = BoardHealth(lookup_session, health_options)
         self._backfill_reviewed_sizes()
+        if self.custom_adapters is None and self.settings.career_ops("weekly_ats_registry"):
+            if self.session is not None:
+                seed_weekly_registry(self.session, self.size_evidence)
+            else:
+                engine = create_db_engine(self.settings.database_url)
+                with session_scope(create_session_factory(engine)) as registry_session:
+                    seed_weekly_registry(registry_session, self.size_evidence)
         adapters = self._resolve_adapters()
 
         if not adapters:
@@ -341,6 +353,8 @@ class DiscoveryPipeline:
                 continue
             if isinstance(getattr(adapter,'http_client',None),HttpClient):
                 source_seconds=120 if isinstance(adapter,PortfolioDiscoverySource) else 240 if isinstance(adapter,YCombinatorDiscoverySource) else 600
+                if adapter.name in {"vc_nexus", "vc_accel", "vc_blume", "funding_entrackr", "simplify_new_grad", "zapply_internships"}:
+                    source_seconds = 35
                 adapter.http_client.deadline=min(discovery_deadline,time.monotonic()+source_seconds)
             if isinstance(adapter, GoogleAlertsSource):
                 adapter.http_client.deadline = min(discovery_deadline, time.monotonic() + 32)
@@ -464,6 +478,9 @@ class DiscoveryPipeline:
                 domain=company.normalized_website.split('/',1)[0]
                 evidence=self.size_evidence.get(domain,{})
                 if evidence.get('employee_count') and company.employee_count!=evidence['employee_count']:
+                    if (self.startup_filter.evaluate(company.employee_count).status == StartupEligibilityStatus.INELIGIBLE
+                            and self.startup_filter.evaluate(evidence['employee_count']).status != StartupEligibilityStatus.INELIGIBLE):
+                        continue
                     company.employee_count=evidence['employee_count']
                     updated+=1
             session.flush()
@@ -495,11 +512,15 @@ class DiscoveryPipeline:
             for company in unknown_companies:
                 domain = company.normalized_website.split("/", 1)[0]
                 evidence = self.size_evidence.get(domain)
+                observed_size = sizes_by_domain.get(domain)
+                if self.startup_filter.evaluate(observed_size).status == StartupEligibilityStatus.INELIGIBLE:
+                    company.employee_count = observed_size
+                    continue
                 if evidence and evidence.get("employee_count"):
                     company.employee_count = evidence["employee_count"]
                     continue
-                if domain in sizes_by_domain:
-                    company.employee_count = sizes_by_domain[domain]
+                if observed_size:
+                    company.employee_count = observed_size
                     continue
                 existing = None
                 if not existing and domain in {
@@ -656,6 +677,7 @@ class DiscoveryPipeline:
                     model, is_new = job_repo.upsert_job_with_status(job)
                     company = session.get(CompanyModel, job.company_id)
                     if company:
+                        save_jd_contacts(model, job, company.website)
                         remember_boards(company, [job.job_url])
                 if is_new:
                     summary.jobs_inserted += 1

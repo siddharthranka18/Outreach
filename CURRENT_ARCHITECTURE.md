@@ -53,7 +53,7 @@ The Python discovery process runs on the VM. Telegram interaction handling runs 
 
 ### 3.1 Sources enabled in sources.yaml
 
-The original discovery sources remain, with Remotive re-enabled, seven enabled Consider portfolios, HN, public remote/community feeds, two Indian boards, two funding RSS sources and a weekly YC company seed. Additional ATS platforms are controlled within the existing ATS path. Quick feeds run before the slower per-company YC job fetches, whose request budget is four minutes. Source-level success means the adapter completed; it can return zero eligible records. Platform and enquiry-option entries control existing paths rather than starting parallel discovery runs.
+Discovery includes Remotive, ten Consider portfolios, HN, public remote and community feeds, Indian job boards, three funding RSS sources, and a weekly YC company seed. Nexus, Accel, and Blume use public Consider pages. Quick feeds run before the slower per-company YC job fetches, whose request budget is four minutes. A successful source check can return zero eligible records. Platform and enquiry settings control the existing discovery paths.
 
 | Source | Fetching method | Scope and important limits |
 | --- | --- | --- |
@@ -78,7 +78,7 @@ The Reviewed Startup Careers description in sources.yaml still mentions LivingAI
 
 Remotive is now enabled by the November 20 improvement instructions. It uses all eligible stored employer evidence rather than only the original YAML company list.
 
-Accel, General Catalyst and Blume Getro boards are configured but disabled: their public pages returned HTTP 403 and no keyless search protocol was verified. The adapter explicitly refuses unverified Getro access; it does not guess endpoints or use the network-owner bearer API. Nexus is configured as Consider but disabled following a connection failure; its public search must be verified before enabling. Personio XML is now enabled for observed boards of size-eligible employers after protocol verification. Threshold's public page uses a different search-state format and stays disabled. Peerlist returned 403, Cuvette failed to connect and Unstop returned 403. No login, challenge or restricted-detail bypass is implemented. Job Opportunities API support is optional and disabled pending a user-supplied free account key.
+General Catalyst and Threshold are disabled. Peerlist and Unstop returned 403, and Cuvette failed to connect. Personio XML is enabled for observed boards of size-eligible employers. Job Opportunities API remains optional and requires an account key to enable.
 
 Its adapter fetches https://remotive.com/api/remote-jobs once per discovery call. It accepts technical internship/fresher titles with explicit Worldwide/Anywhere or India location text, requires a known eligible employer identity from SQLite or reviewed YAML, retains the Remotive application URL, and adds source attribution. Broad APAC or unspecified Remote text is excluded by that adapter.
 
@@ -89,11 +89,11 @@ Its adapter fetches https://remotive.com/api/remote-jobs once per discovery call
 | Startups Gallery | Called during hosted enquiry research. Reads the India directory and up to ten linked company profiles. Extracts the displayed employee band, employer website, careers link and supported ATS URLs. |
 | bharat.digital funding CSV | --hosted-daily now calls bounded funding research by default, unless OUTREACH_FUNDING_LEADS=false. Last 30 days, technical categories, pre-seed/seed/angel/Series A, at most ten employer matches. The CSV has names/funding/news references rather than verified employer domains and sizes: names are resolved against reviewed YAML and existing SQLite employer evidence. Unresolved companies still require research; no domains or sizes are guessed. The standalone --funding-leads review command remains available. |
 | Reviewed accelerator/portfolio references | Company-size configuration includes references such as Antler and Blume. These are curated evidence entries, rather than general-purpose portfolio crawlers. |
-| Funding RSS | Inc42 and YourStory public RSS now feed bounded article/domain research. Entrackr and CEO Dekho feed probes returned 404, so their entries stay disabled. Growth List has no verified free RSS integration. Funding stage is never converted into a verified employee count. |
+| Funding RSS | Inc42, YourStory, and Entrackr feed bounded article and employer research. Entrackr uses `/rss`. CEO Dekho stays disabled. Recent verified seed evidence can qualify an unknown-size company for enquiry research without recording an inferred employee count. |
 | Remote Rocketship | Manual research source. Working Nomads now has an enabled public-feed adapter. |
 | Google site searches | Manual ATS-board discovery. Verified boards can be added to company_sizes.yaml for recurring API checks. |
 
-QuickHyre, Internshala, SimplifyJobs, Adzuna, Jooble, The Muse, USAJOBS, Apify, RapidAPI, Reddit and Scrapling are absent from the active source adapters. Prior discussion and research did not activate these integrations.
+SimplifyJobs Summer 2027 has a public internship feed. SimplifyJobs New Grad and Zapply 2027 add eligible employer board leads. QuickHyre, Internshala, Adzuna, Jooble, The Muse, USAJOBS, Apify, RapidAPI, Reddit, and Scrapling lack active source adapters.
 
 ### 3.4 Current employer evidence and board configuration
 
@@ -134,7 +134,7 @@ Additional enabled sources added by the improvement roadmap:
 | We Work Remotely | Public programming RSS with early-career titles, explicit India/worldwide geography, source credit and known employer evidence. |
 | Cutshort | Public JobPosting JSON-LD plus employer website and exact size labels from the page's own SSR configuration. No guessed enum mapping; recruiting-on-behalf-of-client listings are excluded. |
 | Weekday India freshers | Public Next.js jobs records on the verified India-filtered fresher page. Uses domain/size metadata, excluding anonymous partner-network employers. Short snippets may prevent direct routing. |
-| YC weekly seed | Recent W24 through F26 cohorts (translated to actual Winter/Summer/Fall year facet names), including non-hiring India/remote companies up to 100 staff. Eight pages of 100 per region query; one successful persisted seed per seven days. |
+| YC weekly seed | Recent W24 through F26 cohorts, including non-hiring India/remote companies up to 200 staff and companies with unpublished headcount. Eight pages of 100 per region query and one successful seed per seven days. |
 
 ## 4. Discovery, normalization and storage
 
@@ -272,7 +272,7 @@ The NYC 311 analytics report discussed on 18 November is currently outside the Y
 
 ## 9. Cold-enquiry research and drafting
 
-Hosted delivery combines discovered employers (including portfolio records), reviewed company records, bounded funding CSV matches and Startups Gallery India leads. It orders reviewed employers first and rotates a window of up to 80 eligible employers per run (configurable 1-100), so research can reach newly discovered companies. The cursor is stored in data/processed/enquiry_research_cursor.json.
+Hosted delivery combines discovered employers, reviewed company records, bounded funding CSV matches, and Startups Gallery India leads. It rotates a configured window of up to 60 employers per run. The cursor is stored in `data/processed/enquiry_research_cursor.json`. Recent seed funding or YC cohort evidence can qualify an unknown-size company for enquiries. Public contacts from recent one-to-two-year technical postings can supply the enquiry recipient when a matching application card is unavailable.
 
 For each candidate it checks up to five employer pages: careers, homepage/footer, /contact, /about and /team. External portfolio careers URLs fall back to the employer's own /careers path for contact research. The shared HTTP helper supplies an identifying User-Agent, delays, retries and timeouts; it validates public addresses before every redirect and refuses cross-employer contact-page redirects. Linked ATS boards supply additional job records only through enabled platform adapters. No endless link crawling occurs.
 

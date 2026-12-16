@@ -9,7 +9,7 @@ import logging
 import re
 import httpx
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 import yaml
 
@@ -94,7 +94,7 @@ class PortfolioDiscoverySource(BaseDiscoverySource):
         super().__init__(name=name, enabled=enabled)
         self.url = (url or "").rstrip("/")
         self.options = options or {}
-        self.http_client = http_client or HttpClient(public_only=True, timeout=20, max_retries=1)
+        self.http_client = http_client or HttpClient(public_only=True, timeout=10 if self.url.startswith("https://consider.com/") else 20, max_retries=1)
         self.fetched_count = 0
         self.partial_error = ''
 
@@ -109,6 +109,17 @@ class PortfolioDiscoverySource(BaseDiscoverySource):
             raise ValueError("Consider page no longer exposes initial search state.")
         initial = json.JSONDecoder().raw_decode(page[marker.end():])[0]
         headers = {"X-CSRF-Token": initial["csrfToken"], "Accept": "application/json"}
+        board_request = {"board": initial.get("board")}
+        endpoint = self.url + "/api-boards/search-jobs"
+        page_url = urlsplit(self.url)
+        if not board_request["board"] and page_url.hostname == "consider.com" and page_url.path.startswith("/boards/vc/"):
+            slug = page_url.path.rsplit("/", 1)[-1]
+            parent = (initial.get("parents") or {}).get("items", {}).get(slug)
+            if not parent or parent.get("slug") != slug:
+                raise ValueError("Consider public portfolio identity is missing.")
+            board_request = {"board": {"id": parent["id"], "slug": slug, "name": parent["name"], "isParent": True},
+                             "parentSlug": slug}
+            endpoint = urlunsplit((page_url.scheme, page_url.netloc, "/api-boards/search-jobs", "", ""))
         companies, jobs = {}, {}
         # Sequence is returned by the public UI; no guessed offset or private API.
         # A broad Remote search is only discovery; local India/worldwide checks still apply.
@@ -118,8 +129,8 @@ class PortfolioDiscoverySource(BaseDiscoverySource):
             meta={"size":page_size}
             for _ in range(max(1,min(int(self.options.get("max_pages", 5)), 8))):
                 try:
-                    payload = self.http_client.post(self.url + "/api-boards/search-jobs", headers=headers,
-                        json_data={"meta": meta, "board": initial["board"],
+                    payload = self.http_client.post(endpoint, headers=headers,
+                        json_data={"meta": meta, **board_request,
                                    "query": {"locations": locations}, "grouped": True}).json()
                 except (httpx.HTTPError,OSError,ValueError) as exc:
                     if not companies:raise

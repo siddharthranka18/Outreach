@@ -5,7 +5,14 @@ from datetime import date, datetime, timedelta
 from io import StringIO
 from urllib.parse import urlsplit
 import logging
+import time
+
+from bs4 import BeautifulSoup
+import httpx
+
+from startup_agent.discovery.funding_feeds import resolve_funding_company
 from startup_agent.utils.normalizers import normalize_name
+from startup_agent.matching.startup_filter import seed_funding_date
 
 from startup_agent.utils.http_client import HttpClient
 
@@ -14,15 +21,19 @@ CSV_URL = "https://bharat.digital/startups/funding.csv"
 LICENSE_URL = "https://bharat.digital/license/"
 STAGES = {"pre-seed", "seed", "angel", "series a"}
 CATEGORIES = {"ai", "deep tech", "saas", "security", "climate tech", "fintech & payments", "govtech"}
+FUNDING_PUBLISHERS = {"inc42.com", "yourstory.com", "entrackr.com"}
 
 
 def funded_employers(reviewed: dict, client=None, today=None) -> list[dict]:
-    """Resolve recent CSV company names using existing employer evidence only."""
-    client = client or HttpClient(timeout=10, max_retries=1, public_only=True)
+    """Resolve recent CSV companies against stored evidence or linked funding coverage."""
+    if client is None:
+        client = HttpClient(timeout=5, max_retries=0, public_only=True)
+        client.deadline = time.monotonic() + 25
     cutoff = (today or date.today()) - timedelta(days=30)
     known = {normalize_name(row[key]): (domain, row) for domain, row in reviewed.items()
              for key in ("company_name", "funding_tracker_name") if row.get(key)}
     result = []
+    article_budget = 3
     try:
         reader = csv.DictReader(StringIO(client.get(CSV_URL).text.lstrip("\ufeff")))
         for row in reader:
@@ -34,10 +45,29 @@ def funded_employers(reviewed: dict, client=None, today=None) -> list[dict]:
                 continue
             if row.get("stage", "").lower() not in STAGES or row.get("category", "").lower() not in CATEGORIES:
                 continue
-            match = known.get(normalize_name(row.get("startup", "")))
+            name = (row.get("startup") or "").strip()
+            match = known.get(normalize_name(name))
+            seed_date = seed_funding_date(row["stage"], row.get("amount_first_reported") or "", reported)
             if match and match[1].get("careers_url"):
                 domain, evidence = match
-                result.append({"website": f"https://{domain}", **evidence})
+                result.append({"website": f"https://{domain}", **evidence, "seed_verified_on": seed_date})
+            elif seed_date and name and article_budget:
+                article_url = next((row[key] for key in ("url_1", "url_2", "url_3") if row.get(key)
+                                    and urlsplit(row[key]).scheme == "https"
+                                    and (urlsplit(row[key]).hostname or "").removeprefix("www.") in FUNDING_PUBLISHERS), None)
+                if article_url:
+                    article_budget -= 1
+                    domain = urlsplit(article_url).hostname.removeprefix("www.")
+                    try:
+                        page = BeautifulSoup(client.get(article_url, allowed_domain=domain).text, "html.parser")
+                        published = resolve_funding_company(f"{name} raises {row['stage']} in {row['category']}", page, {})
+                        if published:
+                            _, domain, _, _ = published
+                            result.append({"company_name": name, "website": f"https://{domain}",
+                                           "careers_url": f"https://{domain}/careers", "source_url": article_url,
+                                           "location": "India", "seed_verified_on": seed_date})
+                    except (httpx.HTTPError, OSError, ValueError):
+                        continue
             if len(result) >= 10:
                 break
     except Exception as exc:

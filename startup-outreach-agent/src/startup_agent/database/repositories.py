@@ -64,6 +64,7 @@ class CompanyRepository:
             industry=company.industry,
             location=company.location,
             funding_stage=company.funding_stage,
+            seed_verified_on=company.seed_verified_on,
             careers_url=company.careers_url,
             hiring_status=company.hiring_status,
             created_at=company.created_at,
@@ -129,6 +130,9 @@ class CompanyRepository:
         now = datetime.now(timezone.utc)
 
         if existing:
+            seed_verified_on = getattr(company, "seed_verified_on", None)
+            if seed_verified_on and (existing.seed_verified_on is None or seed_verified_on > existing.seed_verified_on):
+                existing.seed_verified_on = seed_verified_on
             fields_to_check = [
                 "company_name",
                 "website",

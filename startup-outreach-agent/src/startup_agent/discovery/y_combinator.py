@@ -217,11 +217,12 @@ class YCombinatorDiscoverySource(BaseDiscoverySource):
             ]
             if not self.include_non_hiring: facet_filters.append(["isHiring:true"])
             if self.batches: facet_filters.append([f"batch:{batch}" for batch in self.batches])
+            size_query = "" if self.seed_state_path else f"&numericFilters=team_size%3C%3D{self.max_employees}"
             payload = {
                 "params": (
                     f"hitsPerPage={self.max_companies}&query="
                     f"&facetFilters={quote_plus(json.dumps(facet_filters))}"
-                    f"&numericFilters=team_size%3C%3D{self.max_employees}"
+                    f"{size_query}"
                 )
             }
             for page in range(self.max_pages):
@@ -250,7 +251,9 @@ class YCombinatorDiscoverySource(BaseDiscoverySource):
 
             # Determine employee count string
             team_size = hit.get("team_size")
-            employee_count = str(team_size) if team_size is not None else None
+            if self.seed_state_path and str(team_size).isdigit() and int(team_size) > self.max_employees:
+                continue
+            employee_count = str(team_size) if team_size else None
 
             # Funding stage / Batch
             stage = hit.get("stage")
@@ -277,6 +280,8 @@ class YCombinatorDiscoverySource(BaseDiscoverySource):
                     funding_stage=funding_stage,
                     careers_url=yc_url,
                     hiring_status=hiring_status,
+                    seed_verified_on=(datetime.now(timezone.utc).date()
+                                      if self.seed_state_path and batch in self.batches and not employee_count else None),
                 )
                 companies.append(company)
                 if self.include_jobs and slug:

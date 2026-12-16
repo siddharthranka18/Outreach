@@ -1,7 +1,7 @@
 """Company domain model."""
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Optional
 from startup_agent.utils.normalizers import normalize_name, normalize_website
 
@@ -32,6 +32,7 @@ class Company:
     discovered_at: datetime = field(
         default_factory=lambda: datetime.now(timezone.utc)
     )
+    seed_verified_on: Optional[date] = None
 
     def __post_init__(self) -> None:
         """Validate core required attributes."""

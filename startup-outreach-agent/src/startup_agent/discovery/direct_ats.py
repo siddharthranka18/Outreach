@@ -7,15 +7,18 @@ import time
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 from bs4 import BeautifulSoup
+import httpx
+from startup_agent.discovery.andhra_startup_map import _is_target_role
 from startup_agent.discovery.base import BaseDiscoverySource, DiscoveryResult
 from startup_agent.models.company import Company
 from startup_agent.models.job import Job
 from startup_agent.utils.http_client import HttpClient
-from startup_agent.discovery.public_ats import PLATFORMS, fetch_public_ats, workday_target
+from startup_agent.discovery.public_ats import PLATFORMS, fetch_public_ats, jobposting_nodes, schema_remote_location, workday_target
 
 logger = logging.getLogger("startup_agent.discovery.ats")
 
 DEFAULT_ATS_TARGETS: List[Dict[str, str]] = []
+AMBIGUOUS_LOCATION = re.compile(r"(?:(?:fully\s+)?remote|apac|asia|global|flexible|multiple locations|remote\s*[/–-]\s*(?:asia|apac))?", re.I)
 
 
 def extract_ats_target(
@@ -98,6 +101,7 @@ class DirectAtsDiscoverySource(BaseDiscoverySource):
     ) -> None:
         super().__init__(name=name, enabled=enabled)
         self.targets = targets if targets is not None else DEFAULT_ATS_TARGETS
+        self.ashby_detail_budget = 8
         self.http_client = http_client or HttpClient(public_only=True)
         self.platforms = set(platforms) if platforms is not None else {"greenhouse", "ashby", "lever", "recruitee", "workable", "breezy", "teamtailor", "bamboohr", "freshteam"}
         self.successful_polls = []
@@ -147,6 +151,7 @@ class DirectAtsDiscoverySource(BaseDiscoverySource):
                     company_website=website,
                     location=location or None,
                     description=description,
+                    raw_text=raw_content,
                     source_job_id=str(raw.get("id")) if raw.get("id") else None,
                     posted_at=posted_at,
                     status="open",
@@ -172,6 +177,20 @@ class DirectAtsDiscoverySource(BaseDiscoverySource):
             job_url = raw.get("jobUrl") or raw.get("applyUrl")
             if not title or not job_url:
                 continue
+            location = (raw.get("location") or "").strip()
+            parsed = urlparse(job_url)
+            if (self.ashby_detail_budget and _is_target_role(title) and AMBIGUOUS_LOCATION.fullmatch(location)
+                    and parsed.scheme == "https" and parsed.netloc == "jobs.ashbyhq.com"
+                    and parsed.path.strip("/").split("/", 1)[0] == board):
+                self.ashby_detail_budget -= 1
+                try:
+                    detail = self.http_client.get(job_url, allowed_domain="jobs.ashbyhq.com")
+                    if isinstance(detail.text, str):
+                        page = BeautifulSoup(detail.text, "html.parser")
+                        location = next((found for posting in jobposting_nodes(page)
+                                         if (found := schema_remote_location(posting))), location)
+                except (httpx.HTTPError, OSError, ValueError):
+                    logger.debug("Ashby job location details unavailable.")
 
             posted_at = None
             if raw.get("publishedAt"):
@@ -187,9 +206,10 @@ class DirectAtsDiscoverySource(BaseDiscoverySource):
                     source_name=f"ashby:{board}",
                     company_name=company_name,
                     company_website=website,
-                    location=raw.get("location"),
+                    location=location or None,
                     employment_type=raw.get("employmentType"),
                     description=raw.get("descriptionPlain") or raw.get("description"),
+                    raw_text=raw.get("descriptionHtml") or raw.get("description"),
                     source_job_id=str(raw.get("id")) if raw.get("id") else None,
                     posted_at=posted_at,
                     status="open",
@@ -231,6 +251,7 @@ class DirectAtsDiscoverySource(BaseDiscoverySource):
                     company_website=website,
                     location=location,
                     employment_type=commitment,
+                    raw_text=raw.get("description"),
                     description=(
                         raw.get("descriptionPlain")
                         or BeautifulSoup(raw.get("description") or "", "html.parser").get_text(" ", strip=True)
@@ -253,10 +274,8 @@ class DirectAtsDiscoverySource(BaseDiscoverySource):
             job_url = offer.get("careers_url") or offer.get("careers_apply_url")
             if not title or not job_url or offer.get("status") not in (None, "published"):
                 continue
-            description = " ".join(
-                BeautifulSoup(offer.get(field) or "", "html.parser").get_text(" ", strip=True)
-                for field in ("description", "requirements")
-            ).strip()
+            raw_text = " ".join(offer.get(field) or "" for field in ("description", "requirements"))
+            description = BeautifulSoup(raw_text, "html.parser").get_text(" ", strip=True)
             jobs.append(
                 Job(
                     job_title=title,
@@ -266,6 +285,7 @@ class DirectAtsDiscoverySource(BaseDiscoverySource):
                     company_website=target["website"],
                     location=offer.get("location"),
                     description=description or None,
+                    raw_text=raw_text,
                     employment_type=offer.get("employment_type_code"),
                     source_job_id=str(offer["id"]) if offer.get("id") else None,
                     status="open",
@@ -292,6 +312,8 @@ class DirectAtsDiscoverySource(BaseDiscoverySource):
     def poll_board(self, target):
         if self.board_health and not self.board_health.allows(target):
             return None
+        if self.board_health:
+            self.board_health.mark_attempt(target)
         try:
             jobs = self.fetch_board_jobs(target)
         except Exception as exc:

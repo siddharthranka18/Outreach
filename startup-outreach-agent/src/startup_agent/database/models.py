@@ -1,9 +1,10 @@
 """SQLAlchemy 2.x declarative persistence models."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import List, Optional
 from sqlalchemy import (
     Boolean,
+    Date,
     DateTime,
     ForeignKey,
     Index,
@@ -37,6 +38,7 @@ class CompanyModel(Base):
     industry: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     location: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     funding_stage: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    seed_verified_on: Mapped[Optional[date]] = mapped_column(Date)
     careers_url: Mapped[Optional[str]] = mapped_column(String(1024), nullable=True)
     hiring_status: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     ats_boards: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -97,6 +99,7 @@ class JobModel(Base):
     source_job_id: Mapped[Optional[str]] = mapped_column(String(255), nullable=True, index=True)
 
     public_contact_email: Mapped[Optional[str]] = mapped_column(Text)
+    jd_contacts_json: Mapped[Optional[str]] = mapped_column(Text)
     posted_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
@@ -173,9 +176,19 @@ class AtsBoardModel(Base):
     size_status: Mapped[Optional[str]] = mapped_column(Text)
     consecutive_failures: Mapped[Optional[int]] = mapped_column(Integer, server_default="0")
     last_success_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
+    last_polled_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     board_status: Mapped[Optional[str]] = mapped_column(Text, server_default="active")
     last_new_job_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True))
     posting_keys_json: Mapped[Optional[str]] = mapped_column(Text)
+
+
+class SourceRefreshModel(Base):
+    """Last completed import, committed with the records it imported."""
+
+    __tablename__ = "source_refreshes"
+
+    source: Mapped[str] = mapped_column(String(100), primary_key=True)
+    refreshed_on: Mapped[date] = mapped_column(Date, nullable=False)
 
 
 class EmailDraftModel(Base):

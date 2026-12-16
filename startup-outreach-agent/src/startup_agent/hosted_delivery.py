@@ -22,15 +22,17 @@ from startup_agent.database.models import CompanyModel, JobModel, JobRelistModel
 from startup_agent.database.repositories import CompanyRepository, JobRepository
 from startup_agent.database.repositories import _is_indirect_company_url
 from startup_agent.digest import format_digest
+from startup_agent.discovery.ats_prober import AtsProber
 from startup_agent.discovery.direct_ats import DirectAtsDiscoverySource, extract_ats_target
 from startup_agent.discovery.gallery_leads import gallery_leads
 from startup_agent.discovery.funding_leads import funded_employers
+from startup_agent.discovery.jd_contacts import extract_jd_contacts, save_jd_contacts
 from startup_agent.discovery.board_tracking import BoardHealth, remember_boards
 from startup_agent.funnel import source_funnel, format_funnel, format_heartbeat
 from startup_agent.email_drafts import FIRST_TOUCH_VERSION, DraftFactError, generate_email_draft
 from startup_agent.matching.company_track import classify_company_track
 from startup_agent.matching.profile import CandidateProfile
-from startup_agent.matching.startup_filter import StartupEligibilityFilter, StartupEligibilityStatus, is_recruitment_agency
+from startup_agent.matching.startup_filter import StartupEligibilityFilter, StartupEligibilityStatus, enquiry_size, is_recruitment_agency
 from startup_agent.models.company import Company
 from startup_agent.routing import HIRING_INBOX, OutreachRoute, build_outreach_routes
 from startup_agent.utils.http_client import HttpClient
@@ -38,9 +40,6 @@ from startup_agent.utils.normalizers import normalize_name
 from startup_agent.routing import junior_pitch_context
 from startup_agent.outreach_upgrades import followup_policy, upgrade_cards
 from startup_agent.matching.shadow_intern import shadow_intern_signals
-from startup_agent.matching.classifier import OpportunityType
-from startup_agent.matching.eligibility import EligibilityStatus
-from startup_agent.matching.scorer import OpportunityScorer
 
 logger = logging.getLogger(__name__)
 EMAIL = re.compile(r"[a-z0-9._+%-]+@[a-z0-9.-]+\.[a-z]{2,}")
@@ -48,6 +47,8 @@ EARLY_ROLE = re.compile(r"\b(?:intern(?:ship)?|junior|fresher|entry.level|new.gr
 TECH_ROLE = re.compile(r"\b(?:software|developer|backend|frontend|full.stack|AI|ML|data|devops|mobile|platform)\b", re.I)
 MAX_NEW_DRAFTS = 15
 SMALL_INBOXES = {"hello", "contact", "founders", "team", "apply", "internships", "engineering"}
+JUNIOR_EXPERIENCE = re.compile(r"\b(?:1\s*(?:[-–]|to)\s*2|[12]\+?)\s*(?:years?|yrs?)\b", re.I)
+LOCAL_ROLE = re.compile(r"\b(?:india|bengaluru|bangalore|delhi|mumbai|pune|hyderabad|chennai|gurugram|noida|worldwide|global remote|anywhere in the world)\b", re.I)
 
 
 def employer_domain(url: str) -> str:
@@ -74,6 +75,24 @@ def employer_page(url: str, domain: str, client=None) -> tuple[str, BeautifulSou
 
 def early_tech_role(label: str) -> bool:
     return bool(len(label) <= 180 and EARLY_ROLE.search(label) and TECH_ROLE.search(label))
+
+
+def current_jd_contact(job, website, *, cutoff):
+    if (not TECH_ROLE.search(job.job_title) or not LOCAL_ROLE.search(job.location or "") or
+            not job.last_seen_at or job.last_seen_at.replace(tzinfo=timezone.utc) < cutoff or
+            job.liveness_status == "expired" or not employer_domain(job.job_url)):
+        return None
+    evidence = f"{job.job_title} {job.description or ''} {job.experience_level or ''}"
+    if (not JUNIOR_EXPERIENCE.search(evidence) or re.search(
+        r"\b(?:unpaid|(?:us|uk|europe|canada) only|(?:excluding|except) India|security clearance)\b",
+        f"{job.location} {job.job_title} {job.description or ''}", re.I,
+    ) or re.search(r"\b(?:senior|principal|staff engineer|lead engineer)\b", job.job_title, re.I)):
+        return None
+    contacts = (json.loads(job.jd_contacts_json) if job.jd_contacts_json else
+                extract_jd_contacts(job.description or "", website))
+    domain = employer_domain(website)
+    return next(({**contact, "source_url": contact.get("source_url") or job.job_url}
+                 for contact in contacts if contact["email"].rpartition("@")[2] == domain), None)
 
 
 def hiring_email(page: BeautifulSoup, domain: str, reviewed_email: str = "", *, allow_generic=False, employee_count=None, email_hints=()) -> str | None:
@@ -157,6 +176,7 @@ def board_jobs(urls: list[str], name: str, website: str, size: str, client: Http
         return None
     adapter = DirectAtsDiscoverySource(http_client=client, platforms=platforms)
     adapter.board_health = board_health
+    adapter.ashby_detail_budget = 0  # Discovery runs bounded detail checks before contact research.
     jobs = []
     try:
         for target in targets.values():
@@ -175,7 +195,6 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
                        *, upgrades_ready=False, deadline=None, shadow=None) -> list[dict]:
     if any(s.name == "enquiry_research" and not s.enabled for s in settings.sources):
         return []
-    size_filter = StartupEligibilityFilter(max_employees=profile.preferences.small_startup_max_employees)
     size_path = settings.config_dir / "company_sizes.yaml"
     reviewed = (yaml.safe_load(size_path.read_text(encoding="utf-8")) or {}) if size_path.is_file() else {}
     contacts_path = settings.config_dir / "hiring_contacts.yaml"
@@ -210,10 +229,11 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
         hn_leads = []
     leads = {}
     stored_companies = {}
+    stored_sizes = {}
     funding_evidence=dict(reviewed)
     for company in session.scalars(select(CompanyModel)):
         domain=employer_domain(company.website)
-        if domain and company.employee_count:
+        if domain and not _is_indirect_company_url(company.website):
             funding_evidence.setdefault(domain,{'company_name':company.company_name,'employee_count':company.employee_count,
                 'source_url':company.source_url,'careers_url':company.careers_url or company.website+'/careers'})
     if os.getenv("OUTREACH_FUNDING_LEADS", "true").lower() == "true":
@@ -222,12 +242,15 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
     for company in session.scalars(select(CompanyModel).order_by(CompanyModel.id)):
         domain = employer_domain(company.website)
         if domain and not _is_indirect_company_url(company.website):
+            funded_on = leads.get(domain, {}).get("seed_verified_on")
             stored_companies[domain] = company
+            stored_sizes[domain] = company.employee_count
             leads[domain] = {**leads.get(domain, {}),
                 "company_name": company.company_name, "website": company.website,
                 "employee_count": company.employee_count, "careers_url": company.careers_url or company.website + "/careers",
                 "source_url": company.source_url, "location": company.location,
                 "industry": company.industry,
+                "seed_verified_on": max(filter(None, (funded_on, company.seed_verified_on)), default=None),
             }
     # Gallery uses a separate rotating profile cursor; no repeated first-ten sample.
     gallery_cursor_path=settings.data_dir/'processed/gallery_cursor.txt'
@@ -271,12 +294,17 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
                     if not is_recruitment_agency(lead.get("company_name"), domain)
                     and not is_recruitment_agency(getattr(stored_companies.get(domain), "company_name", None), domain)]
     logger.info("excluded_agency: %d employers removed from contact research.", len(ordered) - len(non_agencies))
-    eligible = [
-        (domain, lead) for domain, lead in non_agencies
-        if lead.get("company_name") and lead.get("careers_url")
-        and reviewed.get(domain, {}).get("public_board_only") is not True
-        and size_filter.evaluate(lead.get("employee_count")).status == StartupEligibilityStatus.ELIGIBLE
-    ]
+    eligible = []
+    for domain, lead in non_agencies:
+        if not lead.get("company_name") or not lead.get("careers_url") or lead.get("public_board_only") is True:
+            continue
+        size, size_source = enquiry_size(
+            (lead.get("employee_count"), stored_sizes.get(domain)), lead.get("seed_verified_on"),
+            company_name=lead["company_name"], website=lead["website"],
+            max_employees=profile.preferences.small_startup_max_employees,
+        )
+        if size:
+            eligible.append((domain, {**lead, "employee_count": size, "size_source": size_source}))
     handled={entry.get('url') for entry in history or [] if entry.get('status') in {'skipped','applied'}
              or entry.get('delivery') in {'sent','sending','uncertain'}}
     soft_entry_domains = {employer_domain(entry["url"]) for entry in history or []
@@ -284,11 +312,17 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
     eligible=[(domain,lead) for domain,lead in eligible if domain in soft_entry_domains or not any(
         f'https://{domain}/#outreach-enquiry'+suffix in handled for suffix in ('','-form'))]
     pitch_contexts = {}
-    scorer = OpportunityScorer(profile)
-    for job in session.scalars(select(JobModel).where(JobModel.status == "open")):
+    jd_contacts = {}
+    cutoff = datetime.now(timezone.utc) - timedelta(days=10)
+    for job in session.scalars(select(JobModel).where(JobModel.status == "open").order_by(JobModel.last_seen_at.desc())):
+        domain = employer_domain(job.company.website)
         context = junior_pitch_context(job, job.company, profile)
         if context:
-            pitch_contexts[employer_domain(job.company.website)] = context
+            pitch_contexts[domain] = context
+        contact = current_jd_contact(job, job.company.website, cutoff=cutoff)
+        if contact and (domain not in jd_contacts or contact["kind"] == "named_personal"
+                        and jd_contacts[domain][0]["kind"] != "named_personal"):
+            jd_contacts[domain] = (contact, job.job_title)
     # Rotate the bounded research window so newly discovered portfolios do not
     # remain behind the same reviewed employers on every daily run.
     cursor_path = settings.data_dir / "processed/enquiry_research_cursor.json"
@@ -303,6 +337,7 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
         checked = company.last_researched_at if company else None
         status = company.research_status if company else None
         ttl = timedelta(days=21 if status in {"found_inbox", "no_inbox"} else 3)
+        jd_contact = jd_contacts.get(domain)
         if checked and now - checked.replace(tzinfo=timezone.utc) < ttl:
             if status == "found_inbox" and company.research_contact:
                 cached = json.loads(company.research_contact)
@@ -312,9 +347,14 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
                 if cached.get("company_track") != company.company_track:
                     cached["company_track"] = company.company_track
                     company.research_contact = json.dumps(cached)
-                cached_candidates.append(cached)
-        else:
-            research_queue.append((domain, lead))
+                if ((not jd_contact and cached.get("contact_kind") != "jd_embedded") or
+                    (jd_contact and cached.get("recipient") == jd_contact[0]["email"]
+                     and cached.get("source") == jd_contact[0]["source_url"])):
+                    cached_candidates.append(cached)
+                    continue
+            elif not jd_contact:
+                continue
+        research_queue.append((domain, lead))
     eligible = research_queue
     offset = cursor % len(eligible) if eligible else 0
     cap = max(1, min(100, int(options.get("max_employers", 60))))
@@ -323,6 +363,7 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
     priority_domains = {domain for domain, _ in priority}
     window = priority + [(domain, lead) for domain, lead in rotated if domain not in priority_domains][:cap-len(priority)]
     cursor_path.parent.mkdir(parents=True, exist_ok=True)
+    prober = AtsProber(min(deadline, time.monotonic() + 120)) if settings.career_ops("lead_recovery") else None
     processed=0
     for domain, lead in window:
         if time.monotonic()>=deadline:
@@ -331,7 +372,10 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
         processed+=1
         name, website, size = (lead[key] for key in ("company_name", "website", "employee_count"))
         careers_url = lead["careers_url"]
+        stored = stored_companies.get(domain)
         urls = [careers_url, *lead.get("ats_urls", [])]
+        if stored:
+            urls.extend(board["source_url"] for board in json.loads(stored.ats_boards or "[]") if board.get("source_url"))
         if lead.get("ats_url"):
             urls.append(lead["ats_url"])
         pages = []
@@ -343,52 +387,52 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
         for page_url, contact_page in pages:
             urls.extend(urljoin(page_url, node.get("href") or node.get("src"))
                         for node in contact_page.select("a[href], iframe[src]"))
-        model = companies.upsert_company(Company(company_name=name,website=website,employee_count=size,
-            source_name=lead.get("source_name") or "hosted_careers",source_url=lead["source_url"],careers_url=careers_url))
+        confirmed_size = None if lead.get("size_source") else size
+        model = companies.upsert_company(Company(company_name=name,website=website,employee_count=confirmed_size,
+            source_name=lead.get("source_name") or "hosted_careers",source_url=lead["source_url"],careers_url=careers_url,
+            seed_verified_on=lead.get("seed_verified_on")))
         directory_summary = lead.get("description") or lead.get("enquiry_interest") or lead.get("industry") or ""
         employer_text = " ".join(" ".join(parts) for parts in page_evidence)
         evidence = f"{directory_summary} {employer_text}"
         if employer_text.strip() or not model.company_track:
             model.company_track = classify_company_track(evidence)
-        remember_boards(model,urls)
+        remember_boards(model, urls, enquiry_employee_count=size)
+        if prober and not json.loads(model.ats_boards or "[]"):
+            probed = prober.probe(domain, alternate=bool(stored and stored.last_researched_at))
+            remember_boards(model, probed, enquiry_employee_count=size)
         current_jobs = board_jobs(urls, name, website, size, client, platforms, board_health)
         if time.monotonic() >= deadline:
             break
         model.last_researched_at = datetime.now(timezone.utc)
         model.research_contact = None
         model.research_status = "no_inbox" if pages else "unreachable"
-        if current_jobs is None:
+        if current_jobs is None and domain not in jd_contacts:
             model.research_status = "unreachable"
             continue
         if current_jobs:
             company = companies.upsert_company(Company(
-                company_name=name, website=website, employee_count=size,
+                company_name=name, website=website, employee_count=confirmed_size,
                 source_name="hosted_careers", source_url=lead["source_url"],
                 careers_url=careers_url, location=lead.get("location"),
             ))
             for job in current_jobs:
                 job.company_id = company.id
-                jobs.upsert_job(job)
+                observed = jobs.upsert_job(job)
+                save_jd_contacts(observed, job, website)
+                found = current_jd_contact(observed, website, cutoff=cutoff)
+                if found and (domain not in jd_contacts or found["kind"] == "named_personal"
+                              and jd_contacts[domain][0]["kind"] != "named_personal"):
+                    jd_contacts[domain] = (found, job.job_title)
         pitch_context = pitch_contexts.get(domain)
-        for current in current_jobs:
+        for current in current_jobs or ():
             context = junior_pitch_context(current,model,profile)
             if context: pitch_context = context
-        if any(
-            (match := scorer.score(
-                job_id=None, job_title=job.job_title, company_name=name, job_url=job.job_url,
-                description=job.description, location=job.location, employment_type=job.employment_type,
-                experience_level=job.experience_level, employee_count=size,
-            )).opportunity_type in {OpportunityType.INTERNSHIP, OpportunityType.COOP_STUDENT}
-            and match.eligibility_status == EligibilityStatus.ELIGIBLE
-            for job in current_jobs if early_tech_role(job.job_title)
-        ):
-            model.research_status = "has_open_role"
-            continue
-        if not current_jobs and not pitch_context and any(early_tech_role(node.get_text(" ", strip=True)) for _, contact_page in pages
+        jd_contact = jd_contacts.get(domain)
+        if not current_jobs and not pitch_context and not jd_contact and any(early_tech_role(node.get_text(" ", strip=True)) for _, contact_page in pages
                for node in contact_page.select("h2, h3, h4, a[href], button")):
             model.research_status = "has_open_role"
             continue
-        contact = verified_contact(pages, domain, lead.get("hiring_email", "").lower(),
+        contact = (jd_contact[0]["email"], jd_contact[0]["source_url"]) if jd_contact else verified_contact(pages, domain, lead.get("hiring_email", "").lower(),
             allow_generic=allow_generic, employee_count=size,
             hn_leads=[h for h in hn_leads if h.get("domain") == domain], trust_hn=options.get("trust_hn_hiring_contacts") is True)
         if not contact:
@@ -399,9 +443,13 @@ def enquiry_candidates(session: Session, settings: Settings, profile: CandidateP
         context = " ".join(context.split())[:350]
         if pitch_context:
             context = (context + " " + pitch_context)[:850]
+        if jd_contact:
+            context = (f"{context} The company advertises {jd_contact[1][:150]}. Ask about an internship with the team.")[:850]
         candidate = {
             "domain": domain, "name": name, "source": contact_source, "recipient": recipient,
             "context": context, "company_track": model.company_track,
+            "size_source": lead.get("size_source"),
+            "contact_kind": "jd_embedded" if jd_contact else "employer_published",
         }
         if technical_research:
             org, technical, alternate = technical_research.inspect(pages, domain)

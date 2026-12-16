@@ -6,7 +6,7 @@ import httpx
 from sqlalchemy import select
 from startup_agent.database.models import AtsBoardModel, CompanyModel, JobModel
 from startup_agent.discovery.direct_ats import extract_ats_target
-from startup_agent.matching.startup_filter import StartupEligibilityFilter, StartupEligibilityStatus
+from startup_agent.matching.startup_filter import StartupEligibilityFilter, StartupEligibilityStatus, enquiry_size
 from startup_agent.utils.normalizers import normalize_job_url
 
 
@@ -23,6 +23,7 @@ class BoardHealth:
             (row.platform, row.board_token): {
                 "consecutive_failures": row.consecutive_failures,
                 "last_success_at": row.last_success_at,
+                "last_polled_at": row.last_polled_at,
                 "board_status": row.board_status,
                 "last_new_job_at": row.last_new_job_at,
                 "posting_keys_json": row.posting_keys_json,
@@ -44,6 +45,11 @@ class BoardHealth:
             self.paused.add(key)
             return False
         return True
+
+    def mark_attempt(self, target):
+        key = target["platform"], target["board_token"]
+        self.states.setdefault(key, {})["last_polled_at"] = self.now
+        self.changed.add(key)
 
     def outcome(self, target, *, jobs=None, error=None):
         if isinstance(error, httpx.HTTPStatusError) and error.response.status_code not in {404, 410}:
@@ -91,10 +97,11 @@ class BoardHealth:
             logger.warning("ATS board health paused %d failing or quiet boards this run.", len(self.paused))
 
 
-def remember_boards(company, urls):
+def remember_boards(company, urls, *, enquiry_employee_count=None):
     known = json.loads(company.ats_boards or "[]")
     boards = {(b["platform"], b["board_token"]): b for b in known}
-    if StartupEligibilityFilter(200, False).evaluate(company.employee_count).status != StartupEligibilityStatus.ELIGIBLE:
+    eligible_count = enquiry_employee_count or company.employee_count
+    if StartupEligibilityFilter(200, False).evaluate(eligible_count).status != StartupEligibilityStatus.ELIGIBLE:
         return
     for url in urls:
         target = extract_ats_target(url, company.company_name, company.website, company.employee_count)
@@ -107,7 +114,9 @@ def remember_boards(company, urls):
 def stored_targets(session, platforms):
     targets = {}
     for company in session.scalars(select(CompanyModel)):
-        if StartupEligibilityFilter(200, False).evaluate(company.employee_count).status != StartupEligibilityStatus.ELIGIBLE:
+        eligible_count, _ = enquiry_size((company.employee_count,), company.seed_verified_on,
+                                         company_name=company.company_name, website=company.website)
+        if not eligible_count:
             continue
         for board in json.loads(company.ats_boards or "[]"):
             if board["platform"] in platforms:
