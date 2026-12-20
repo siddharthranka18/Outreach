@@ -8,8 +8,9 @@ from bs4 import BeautifulSoup
 
 ADDRESS = re.compile(r"[a-z0-9][a-z0-9._+%-]*@[a-z0-9-]+(?:\.[a-z0-9-]+)+", re.I)
 ROLE_INBOXES = {"careers", "career", "hiring", "jobs", "recruiting", "recruitment", "talent", "founders", "hr"}
-UNRELATED = {"noreply", "no-reply", "privacy", "legal", "security", "support", "billing", "unsubscribe",
-             "abuse", "sales", "press", "accessibility", "accommodations", "dpo"}
+UNRELATED = {"noreply", "no-reply", "donotreply", "do-not-reply", "privacy", "legal", "security", "support",
+             "billing", "unsubscribe", "abuse", "sales", "press", "accessibility", "accommodations", "dpo"}
+EXCLUDED_DOMAINS = {"example.com", "example.org", "example.net"}
 RECRUITING = re.compile(r"\b(?:reach out|apply|hiring|recruit\w*|resum[eé]|cv|career\w*|internship|email)\b", re.I)
 
 
@@ -29,7 +30,8 @@ def extract_jd_contacts(description: str, employer_url: str) -> list[dict[str, s
     contacts = []
     for address in sorted(addresses):
         local, _, host = address.partition("@")
-        if not ADDRESS.fullmatch(address) or host != domain or local.split("+", 1)[0] in UNRELATED:
+        if (not ADDRESS.fullmatch(address) or host != domain or host in EXCLUDED_DOMAINS
+                or local.split("+", 1)[0] in UNRELATED):
             continue
         if local in {"hello", "contact", "info", "team", "admin", "office"}:
             continue  # These still follow the employer-site generic inbox policy.

@@ -54,7 +54,9 @@ from startup_agent.discovery.structured_jobs import StructuredBoardSource
 from startup_agent.discovery.funding_feeds import FundingFeedSource
 from startup_agent.discovery.gemini_web_search import GeminiWebSearchSource
 from startup_agent.discovery.google_alerts import GoogleAlertsSource
+from startup_agent.discovery.hiringcafe_mcp import HiringCafeMcpSource
 from startup_agent.discovery.job_opportunities import JobOpportunitiesSource
+from startup_agent.discovery.jobspresso_rss import JobspressoRssSource
 
 logger = logging.getLogger("startup_agent.discovery.pipeline")
 
@@ -184,6 +186,10 @@ class DiscoveryPipeline:
                     seed_state_path=self.settings.data_dir/'processed/yc_seed_checked_at.txt'))
             elif src.name in FEEDS:
                 adapters.append(RemoteFeedDiscoverySource(employers, src.name))
+            elif src.name == "hiringcafe_mcp":
+                adapters.append(HiringCafeMcpSource(employers, name=src.name, url=src.url, options=src.options))
+            elif src.name == "jobspresso_rss":
+                adapters.append(JobspressoRssSource(employers, name=src.name, url=src.url, options=src.options))
             elif src.name == "freehire":
                 adapters.append(FreehireDiscoverySource(employers,
                     self.settings.data_dir / "processed/freehire_facets.json", src.options,
@@ -248,12 +254,20 @@ class DiscoveryPipeline:
             local_feeds = self.settings.data_dir / "processed/google_alerts_feeds.json"
             if local_feeds.is_file():
                 try:
-                    feeds.extend(json.loads(local_feeds.read_text(encoding="utf-8")))
+                    local_payload = json.loads(local_feeds.read_text(encoding="utf-8"))
+                    if isinstance(local_payload, list):
+                        feeds.extend(local_payload)
+                    else:
+                        logger.warning("Local Google Alerts feed list must be a JSON array; ignoring.")
                 except (OSError, ValueError, TypeError):
                     logger.warning("Could not read the local Google Alerts feed list.")
+            else:
+                logger.info("Local Google Alerts feed list not found at %s; skipping local feeds.", local_feeds)
             feeds = [feed for feed in feeds if isinstance(feed, str)]
             if feeds:
                 adapters.append(GoogleAlertsSource(feeds, employers, max_age, alerts.get("max_items_per_feed", 25)))
+            else:
+                logger.info("No Google Alerts RSS feed URLs configured; skipping google_alerts source.")
         search = self.settings.zero_key_options("gemini_web_search")
         if search and (key := os.getenv("GEMINI_API_KEY", "").strip()):
             adapters.append(GeminiWebSearchSource(search, employers, max_age,
@@ -353,8 +367,10 @@ class DiscoveryPipeline:
                 continue
             if isinstance(getattr(adapter,'http_client',None),HttpClient):
                 source_seconds=120 if isinstance(adapter,PortfolioDiscoverySource) else 240 if isinstance(adapter,YCombinatorDiscoverySource) else 600
-                if adapter.name in {"vc_nexus", "vc_accel", "vc_blume", "funding_entrackr", "simplify_new_grad", "zapply_internships"}:
+                if adapter.name in {"vc_nexus", "vc_accel", "vc_blume", "funding_entrackr", "simplify_new_grad", "zapply_internships", "jobspresso_rss"}:
                     source_seconds = 35
+                elif adapter.name == "hiringcafe_mcp":
+                    source_seconds = 90
                 adapter.http_client.deadline=min(discovery_deadline,time.monotonic()+source_seconds)
             if isinstance(adapter, GoogleAlertsSource):
                 adapter.http_client.deadline = min(discovery_deadline, time.monotonic() + 32)
@@ -388,14 +404,26 @@ class DiscoveryPipeline:
                                 mapping = getattr(next_adapter,'employers',None)
                             if isinstance(mapping, dict):
                                 mapping[company.normalized_name] = (company.normalized_website.split('/')[0], evidence)
+                fetched = getattr(adapter, "fetched_count", len(discovered_jbs))
+                parsed = getattr(adapter, "parsed_count", fetched)
+                deduped = getattr(adapter, "deduped_count", 0)
+                kept = getattr(adapter, "kept_count", len(discovered_jbs))
                 source_counts[adapter.name] = {
-                    "fetched": getattr(adapter, "fetched_count", len(discovered_jbs)),
-                    "rejections": dict(getattr(adapter, "rejections", {})), "error": getattr(adapter,'partial_error',''),
+                    "fetched": fetched,
+                    "parsed": parsed,
+                    "deduped": deduped,
+                    "kept": kept,
+                    "rejections": dict(getattr(adapter, "rejections", {})),
+                    "error": getattr(adapter, "partial_error", ""),
                 }
                 summary.sources_successful += 1
                 logger.info(
-                    "Source '%s' completed successfully (%d companies, %d jobs).",
+                    "Source '%s' completed: fetched=%d parsed=%d deduped=%d kept=%d (%d companies, %d jobs).",
                     adapter.name,
+                    fetched,
+                    parsed,
+                    deduped,
+                    kept,
                     len(discovered_cos),
                     len(discovered_jbs),
                 )

@@ -30,6 +30,7 @@ INDIRECT_COMPANY_HOSTS = {
     "ycombinator.com", "workatastartup.com", "himalayas.app", "remoteok.com", "jobicy.com",
     "workingnomads.com", "weworkremotely.com", "news.ycombinator.com", "cutshort.io", "peerlist.io",
     "apply.workable.com", "jobs.weekday.works", "startups.gallery", "freehire.me",
+    "hiringcafe.com", "jobspresso.co",
 }
 
 

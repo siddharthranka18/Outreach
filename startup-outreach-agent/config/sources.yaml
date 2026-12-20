@@ -366,3 +366,23 @@ sources:
     type: "direct_ats"
     enabled: true
     description: "Public employer ATS boards with reviewed company-size evidence."
+
+  - name: "hiringcafe_mcp"
+    display_name: "HiringCafe Public MCP"
+    type: "mcp_jobs_api"
+    url: "https://hiringcafe.com/api/mcp"
+    enabled: true
+    options:
+      max_employees: 200
+      limit_per_query: 10
+      max_details: 8
+    description: "Zero-key public MCP job index sourcing employer ATS postings directly."
+
+  - name: "jobspresso_rss"
+    display_name: "Jobspresso Remote RSS"
+    type: "rss_feed"
+    url: "https://jobspresso.co/feed/job_feed/?posts_per_page=100"
+    enabled: true
+    options:
+      fallback_url: "https://jobspresso.co/feed/?post_type=job_listing"
+    description: "Moderated remote-only job board RSS with India/worldwide filtering."
