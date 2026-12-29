@@ -39,6 +39,7 @@ from startup_agent.utils.http_client import HttpClient
 from startup_agent.utils.normalizers import normalize_name
 from startup_agent.routing import junior_pitch_context
 from startup_agent.outreach_upgrades import followup_policy, upgrade_cards
+from startup_agent.wellfound_interest import add_interest_notes
 from startup_agent.matching.shadow_intern import shadow_intern_signals
 
 logger = logging.getLogger(__name__)
@@ -742,6 +743,8 @@ def publish_hosted_shortlist(session: Session, settings: Settings, *, enquiries_
         *cards[:15], *enquiries[:12], *cards[15:73], *stretch_cards, *review_cards, *enquiries[12:],
     ])[:100]
     cards = [*cards[:100-len(upgrades)], *upgrades]
+    if not enquiries_only:
+        add_interest_notes(cards, routes, job_urls, session, profile, deadline)
     if upgrades_ready:
         logger.info("Prepared %d high-reply outreach review cards.", len(upgrades))
     logger.info("Prepared %d email enquiry card(s) for hosted review.", len(enquiries))
