@@ -22,6 +22,7 @@ from startup_agent.database.models import CompanyModel, JobModel, JobRelistModel
 from startup_agent.database.repositories import CompanyRepository, JobRepository
 from startup_agent.database.repositories import _is_indirect_company_url
 from startup_agent.digest import format_digest
+from startup_agent.draft_queue import prioritise_drafts, save_pending
 from startup_agent.discovery.ats_prober import AtsProber
 from startup_agent.discovery.direct_ats import DirectAtsDiscoverySource, extract_ats_target
 from startup_agent.discovery.gallery_leads import gallery_leads
@@ -516,7 +517,8 @@ def spreadsheet_enquiry_candidates(session: Session, settings: Settings) -> list
 
 def cold_enquiry_cards(candidates: list[dict], profile: CandidateProfile,
                        companies_with_matches: set[str], history: list[dict], *,
-                       max_new_drafts=MAX_NEW_DRAFTS, settings=None, deadline=None, draft_stats=None) -> list[dict]:
+                       max_new_drafts=MAX_NEW_DRAFTS, settings=None, deadline=None, draft_stats=None,
+                       queue_path=None) -> list[dict]:
     enquiry_options = next((s.options for s in settings.sources if s.name == "enquiry_research"), {}) if settings else {}
     attach_resume = enquiry_options.get("attach_resume_on_first_touch") is True
     saved = {entry["url"]: entry for entry in history}
@@ -528,6 +530,9 @@ def cold_enquiry_cards(candidates: list[dict], profile: CandidateProfile,
     use_gemini = bool(configured_key())
     cards = []
     queued_recipients = set()
+    waiting = []
+    if queue_path:
+        candidates = prioritise_drafts(queue_path, candidates, history)
     for lead in candidates:
         name, domain, recipient = (lead[key] for key in ("name", "domain", "recipient"))
         if is_recruitment_agency(name, domain):
@@ -549,6 +554,8 @@ def cold_enquiry_cards(candidates: list[dict], profile: CandidateProfile,
         company_track = lead.get("company_track") or classify_company_track(lead["context"])
         if (draft.get("recipient") != recipient or draft.get("first_touch_version") != FIRST_TOUCH_VERSION
                 or (draft.get("company_track") != company_track and not draft.get("user_edited"))):
+            if queue_path:
+                waiting.append((lead, drafts_remaining > 0))
             if not drafts_remaining:
                 continue
             route = OutreachRoute(
@@ -580,6 +587,8 @@ def cold_enquiry_cards(candidates: list[dict], profile: CandidateProfile,
             "attach_resume": attach_resume and not lead.get("identity_url"), "company_track": company_track,
         }})
         queued_recipients.add(recipient)
+    if queue_path and waiting:
+        save_pending(queue_path, waiting)
     return cards
 
 
@@ -742,6 +751,7 @@ def publish_hosted_shortlist(session: Session, settings: Settings, *, enquiries_
     enquiries = cold_enquiry_cards(candidates, profile, matching_companies, history,
                                  max_new_drafts=enquiry_options.get('max_new_drafts',12), settings=settings,
                                  deadline=deadline - 155 if deadline else None,
+                                 queue_path=settings.data_dir / "processed/pending_enquiries.db",
                                  draft_stats=draft_stats) if first_touch_ready else []
     if not first_touch_ready:
         logger.warning("First-touch email review is paused until the Apps Script update is deployed.")
