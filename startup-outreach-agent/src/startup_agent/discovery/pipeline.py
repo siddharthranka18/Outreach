@@ -269,7 +269,8 @@ class DiscoveryPipeline:
             else:
                 logger.info("No Google Alerts RSS feed URLs configured; skipping google_alerts source.")
         search = self.settings.zero_key_options("gemini_web_search")
-        if search and (key := os.getenv("GEMINI_API_KEY", "").strip()):
+        from startup_agent.gemini_access import configured_key
+        if search and (key := configured_key()):
             adapters.append(GeminiWebSearchSource(search, employers, max_age,
                             self.settings.data_dir / "processed/web_search_cursor.json", key))
         # Seed identities first, then cheap feeds. Per-company YC job pages must

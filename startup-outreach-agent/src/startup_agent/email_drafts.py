@@ -11,6 +11,7 @@ import time
 import httpx
 
 from startup_agent.config.settings import Settings
+from startup_agent.gemini_access import configured_key, gemini_post
 from startup_agent.matching.company_track import TRACK_PROJECTS, classify_company_track
 from startup_agent.matching.profile import CandidateProfile
 from startup_agent.routing import OutreachRoute
@@ -265,7 +266,7 @@ def generate_email_draft(
     outreach_mode: str | None = None, signals: dict | None = None, permission_hook: bool = True,
     company_track: str | None = None, settings: Settings | None = None, deadline: float | None = None,
 ) -> EmailDraft:
-    key = os.getenv("GEMINI_API_KEY", "").strip()
+    key = configured_key()
     if not key:
         raise ValueError("Set GEMINI_API_KEY in your local .env to use the LLM preview.")
     standard_enquiry = enquiry_context is not None and outreach_mode is None
@@ -470,9 +471,9 @@ def generate_email_draft(
 
 def _request_gemini_draft(key, facts, system, timeout, *, model=GEMINI_MODEL):
     try:
-        response = httpx.post(
+        response = gemini_post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-            headers={"x-goog-api-key": key},
+            key=key,
             json={
                 "generationConfig": {
                     "maxOutputTokens": 800,

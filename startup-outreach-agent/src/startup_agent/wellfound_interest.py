@@ -12,6 +12,7 @@ from sqlalchemy import select
 
 from startup_agent.database.models import JobModel
 from startup_agent.email_drafts import GEMINI_MODEL
+from startup_agent.gemini_access import configured_key, gemini_post
 from startup_agent.utils.posting_guard import sanitize_untrusted_text
 
 logger = logging.getLogger(__name__)
@@ -65,9 +66,9 @@ def _generate(listings, profile, key):
         "experience": [item.highlights for item in profile.experiences],
         "projects": [item.description for item in profile.projects],
     }
-    response = httpx.post(
+    response = gemini_post(
         f"https://generativelanguage.googleapis.com/v1beta/models/{GEMINI_MODEL}:generateContent",
-        headers={"x-goog-api-key": key},
+        key=key,
         json={
             "systemInstruction": {"parts": [{"text": PROMPT}]},
             "contents": [{"role": "user", "parts": [{"text": json.dumps(facts)}]}],
@@ -97,7 +98,7 @@ def add_interest_notes(cards, routes, job_urls, session, profile, deadline):
         cleaned, _ = sanitize_untrusted_text(description or "", max_chars=1800)
         pending[url] = (route, " ".join(cleaned.split()))
     urls = [url for url in selected if url in pending]
-    key = os.getenv("GEMINI_API_KEY", "").strip()
+    key = configured_key()
     stop = time.monotonic() + 18
     if deadline:
         stop = min(stop, deadline - 125)

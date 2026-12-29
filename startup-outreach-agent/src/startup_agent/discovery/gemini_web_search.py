@@ -8,6 +8,7 @@ import time
 from urllib.parse import urlsplit
 
 import httpx
+from startup_agent.gemini_access import gemini_post
 
 from startup_agent.discovery.direct_ats import extract_ats_target
 from startup_agent.discovery.public_posts import PublicPostsSource, https_url, is_founder_post
@@ -76,9 +77,9 @@ class GeminiWebSearchSource(PublicPostsSource):
             "in the posting, otherwise use null. Prefer internships available to candidates in India. "
             f"Return only a JSON array with fields {', '.join(FIELDS)}. Return [] if none qualify."
         )
-        response = client.post(
+        response = gemini_post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-            headers={"x-goog-api-key": self.api_key},
+            key=self.api_key, post=client.post,
             json={"contents": [{"parts": [{"text": prompt}]}], "tools": [{"google_search": {}}],
                   "generationConfig": {"maxOutputTokens": 2500, "temperature": 0.1}},
             timeout=min(14, deadline - time.monotonic()),

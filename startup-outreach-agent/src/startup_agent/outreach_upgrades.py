@@ -7,6 +7,7 @@ import time
 from urllib.parse import urlsplit
 
 from startup_agent.email_drafts import FIRST_TOUCH_MODES, FIRST_TOUCH_VERSION, DraftFactError, generate_email_draft
+from startup_agent.gemini_access import configured_key
 from startup_agent.matching.company_track import classify_company_track
 from startup_agent.matching.shadow_intern import shadow_intern_signals
 from startup_agent.matching.startup_filter import is_recruitment_agency
@@ -125,7 +126,7 @@ def upgrade_cards(session, settings, profile, candidates, matches, history, stan
                 if mode == "shadow_intern":
                     shadow_budget -= 1
                 continue
-            if not os.getenv("GEMINI_API_KEY", "").strip() or (deadline and time.monotonic() >= deadline):
+            if not configured_key() or (deadline and time.monotonic() >= deadline):
                 continue
             route = OutreachRoute(name, "Review outreach", signal.get("senior_role_title", ""),
                                   url=source, contact=recipient,

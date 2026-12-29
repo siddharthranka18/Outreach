@@ -40,6 +40,7 @@ from startup_agent.utils.normalizers import normalize_name
 from startup_agent.routing import junior_pitch_context
 from startup_agent.outreach_upgrades import followup_policy, upgrade_cards
 from startup_agent.wellfound_interest import add_interest_notes
+from startup_agent.gemini_access import configured_key
 from startup_agent.matching.shadow_intern import shadow_intern_signals
 
 logger = logging.getLogger(__name__)
@@ -522,7 +523,7 @@ def cold_enquiry_cards(candidates: list[dict], profile: CandidateProfile,
         (entry.get("draft") or {}).get("recipient") for entry in history
         if entry.get("delivery") in {"sent", "sending", "uncertain", "replied"}
     }
-    drafts_remaining = max(0,min(15,int(max_new_drafts))) if os.getenv("GEMINI_API_KEY", "").strip() else 0
+    drafts_remaining = max(0,min(15,int(max_new_drafts))) if configured_key() else 0
     cards = []
     queued_recipients = set()
     for lead in candidates:
@@ -604,7 +605,7 @@ def preview_outreach_streams(session: Session, settings: Settings, routes, *, dr
              *(card["text"] for card in upgrades),
              "Preview only. Gmail thread history, recipient approvals, and live research are checked at delivery."]
     if draft_examples:
-        if not os.getenv("GEMINI_API_KEY", "").strip():
+        if not configured_key():
             lines.append("Set GEMINI_API_KEY to generate enquiry examples.")
         examples = cold_enquiry_cards(candidates, profile, matches, [], max_new_drafts=3,
                                       settings=settings, deadline=time.monotonic() + 90)
