@@ -3,6 +3,7 @@
 import json
 import logging
 import os
+import random
 import re
 from dataclasses import dataclass
 import time
@@ -40,7 +41,8 @@ class GeminiDraftHTTPError(RuntimeError):
 
 
 def _request_draft_with_fallback(key, facts, system, options, deadline, start_model):
-    delays = options.get("backoff_seconds", [2, 6])
+    delays = options.get("backoff_seconds", [2, 4])
+    jitter = min(2, max(0, float(options.get("jitter_seconds", 0))))
     retries = min(max(0, int(options.get("max_retries", 2))), len(delays), 2)
     fallbacks = [model for model in options.get("fallback_models", [])
                  if isinstance(model, str) and re.fullmatch(r"gemini-[\w.-]+", model) and model != start_model]
@@ -54,18 +56,18 @@ def _request_draft_with_fallback(key, facts, system, options, deadline, start_mo
                 logger.warning("Gemini drafting exhausted its time budget.")
                 raise RuntimeError("Digest draft time budget reached.") from last_error
             try:
-                timeout = min(10.0, remaining)
+                timeout = min(20.0, remaining)
                 result = (_request_gemini_draft(key, facts, system, timeout) if model == GEMINI_MODEL
                           else _request_gemini_draft(key, facts, system, timeout, model=model))
                 return (*result, model)
             except GeminiDraftHTTPError as error:
-                if error.status_code not in {429, 503, 404}:
+                if error.status_code not in {408, 429, 500, 502, 503, 504, 404}:
                     raise
                 last_error = error
                 logger.warning("Gemini draft model %s returned HTTP %d.", model, error.status_code)
                 if error.status_code == 404 or index or attempt >= retries:
                     break
-                wait = min(15, max(0, float(delays[attempt])))
+                wait = min(15, max(0, float(delays[attempt])) + random.uniform(0, jitter))
                 if deadline - time.monotonic() < wait + 2:
                     break
                 time.sleep(wait)
@@ -490,6 +492,8 @@ def _request_gemini_draft(key, facts, system, timeout, *, model=GEMINI_MODEL):
             },
             timeout=timeout,
         )
+    except httpx.TransportError:
+        raise GeminiDraftHTTPError(408, "Gemini connection failed or timed out.") from None
     except httpx.HTTPError:
         raise RuntimeError("Could not reach Gemini for draft generation.") from None
     if response.status_code == 429:

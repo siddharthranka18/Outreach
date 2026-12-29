@@ -32,7 +32,8 @@ zero_key_discovery:
   post_expiry: {enabled: true, max_post_age_days: 10}
   gemini_resilience:
     max_retries: 2
-    backoff_seconds: [2, 6]
+    backoff_seconds: [2, 4]
+    jitter_seconds: 1
     fallback_models: [gemini-2.5-flash-lite, gemini-2.5-flash, gemini-3.5-flash-lite]
 
 career_ops_upgrades:
