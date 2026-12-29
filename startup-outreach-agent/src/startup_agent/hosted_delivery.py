@@ -40,7 +40,7 @@ from startup_agent.utils.http_client import HttpClient
 from startup_agent.utils.normalizers import normalize_name
 from startup_agent.routing import junior_pitch_context
 from startup_agent.outreach_upgrades import followup_policy, upgrade_cards
-from startup_agent.wellfound_interest import add_interest_notes
+from startup_agent.application_notes import add_interest_notes
 from startup_agent.gemini_access import configured_key
 from startup_agent.telegram import notify_gemini_access
 from startup_agent.matching.shadow_intern import shadow_intern_signals
