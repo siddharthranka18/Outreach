@@ -1,3 +1,17 @@
+# January 2027 follow-up reviews
+
+The optional [January campaign](JanuaryFollowups.gs) runs in the same Apps Script project as [Code.gs](Code.gs). Keep both files when updating the deployment. No VM changes are needed.
+
+1. Use the existing four-day setup and private Telegram webhook. Set `JAN27_FILE_ID` to the Telegram document ID returned by the same bot for the updated PDF and `JAN27_PDF_HASH` to its base64 SHA-256 digest. Keep both in Script Properties. This campaign never substitutes the regular Drive PDF.
+2. Run `previewJanuaryFollowups` for counts only. Before January 4 it projects the cooldown at 10 AM IST on January 4 using the current mailbox.
+3. Deploy a new version of the existing web app and run `installJanuaryFollowups` once. Confirm that `queueJanuaryFollowups` and `queueRetroactiveFollowups` are both listed under Triggers.
+
+The January trigger checks pre-2027 sent cold enquiries on weekdays from January 4 through 15, between 10 and 11 AM IST. It queues at most ten new cards per day, once per recipient. The second week covers remaining reviews and retries. It removes its trigger after the window. Pending approvals expire after January 31 IST.
+
+Each eligible thread must match the original Gmail message and have only the original or one additional outgoing message. The cooldown is four days after the original or seven after a reminder. Replies, suspected bounces, staffing agencies, skipped contacts and unverifiable conversations are excluded. A reply from a different address outside the thread can be missed. Skip the card if you already heard back.
+
+Only **Approve & Send** authorizes a reply. Editing replaces the approval token. The handler rechecks Gmail and the attachment before sending, and never automatically retries an uncertain send. Check Gmail Sent before taking any manual action on a delivery error.
+
 # Hosted Gmail self-test
 
 This pilot uses a Google Apps Script time trigger to process a Telegram approval and email a PDF from Drive to the Google account running the script. The trigger checks Telegram every five minutes.

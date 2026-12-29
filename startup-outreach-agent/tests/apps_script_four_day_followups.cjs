@@ -200,3 +200,91 @@ assert.equal(context.publishHostedCards({run_id: 'track-change', cards: [
 ]}), 1);
 assert.equal(recorded[17], 'backend_notifications');
 assert.equal(JSON.parse(recorded[4]).body, 'My edited enquiry');
+
+// Exercise the seasonal campaign against the same webhook and sheet as the regular flow.
+{
+  vm.runInContext(fs.readFileSync('hosting/apps-script/JanuaryFollowups.gs', 'utf8'), context);
+  rows.length = sent.length = telegramCalls.length = 0;
+  threads.clear();
+  properties.deleteProperty = key => values.delete(key);
+  const digest = bytes => crypto.createHash('sha256').update(bytes).digest();
+  const pdf = Buffer.from('%PDF-test');
+  const hash = digest(pdf).toString('base64');
+  properties.setProperty('JAN27_FILE_ID', 'example');
+  properties.setProperty('JAN27_PDF_HASH', hash);
+  const api = context.telegram;
+  context.telegram = (config, method, request) => method === 'getFile'
+    ? {file_path: 'document.pdf', file_size: pdf.length} : api(config, method, request);
+  let data = pdf;
+  context.UrlFetchApp = {fetch: () => ({getResponseCode: () => 200, getContent: () => data})};
+  Object.assign(context.Utilities, {
+    getUuid: crypto.randomUUID, newBlob: bytes => ({getBytes: () => bytes}),
+    DigestAlgorithm: {SHA_256: 'SHA_256'}, computeDigest: (_, bytes) => digest(bytes),
+    base64Encode: bytes => bytes.toString('base64'),
+    formatDate: date => date.toISOString().slice(0, 10),
+  });
+  let time = '2027-01-03';
+  context.Date = class extends Date {
+    constructor(...args) { super(...(args.length ? args : [time])); }
+    static now() { return Date.parse(time); }
+  };
+  context.GmailApp.search = query =>
+    query.includes('from:hello@answered.') || query.includes('"hello@bounce.') ? [{}] : [];
+  function cold(slug, status = 'sent') {
+    const {row, thread} = lead(slug, {hours: 144, stored: true});
+    row[14] = status;
+    const original = thread.getMessages()[0];
+    const messages = [original, {...original, getId: () => 'reminder'}];
+    thread.getMessages = () => messages;
+    original.createDraftReplyAll = (body, options) => ({
+      getMessage: () => ({...original, getId: () => 'draft', getThread: () => thread,
+        getAttachments: () => options.attachments}),
+      send: () => sent.push([slug, body]), deleteDraft() {},
+    });
+    return {row, messages};
+  }
+  const fresh = cold('fresh', '');
+  fresh.messages.pop();
+  const late = cold('late');
+  cold('skipme');
+  cold('answered');
+  cold('bounce');
+  cold('excluded', 'skipped');
+  cold('only-job').row[1] = 'https://example.com/jobs';
+  cold('recent').messages[1].getDate = () => new Date('2027-01-02');
+  for (let n = 0; n < 9; n++) cold('company' + n);
+  const januaryCards = () => telegramCalls.filter(call => call.text?.startsWith('[January'));
+  context.queueJanuaryFollowups();
+  assert.equal(januaryCards().length, 0);
+  time = '2027-01-04';
+  assert.equal(context.previewJanuaryFollowups().eligible, 12);
+  assert.equal(januaryCards().length, 0);
+  context.queueJanuaryFollowups();
+  context.queueJanuaryFollowups();
+  assert.equal(januaryCards().length, 10);
+  assert.equal(sent.length, 0);
+  const [first, second, third] = januaryCards();
+  const tap = (card, button, sender = from) => context.handleTelegramUpdate(config,
+    {callback_query: {...cb(card, button), from: sender}}, true);
+  tap(first, 0, {id: 99});
+  tap(first, 1);
+  const prompt = telegramCalls.find(call => call.text?.startsWith('January change '));
+  context.handleTelegramUpdate(config, {message: {chat, from, text: revised,
+    reply_to_message: {from: {is_bot: true}, text: prompt.text}}}, true);
+  tap(first, 0);
+  const edited = januaryCards().at(-1);
+  data = Buffer.from('%PDF-replaced');
+  tap(edited, 0);
+  data = pdf;
+  late.messages.push({getId: () => 'inbound'});
+  tap(second, 0);
+  tap(third, 2);
+  tap(third, 0);
+  assert.equal(sent.length, 0);
+  tap(edited, 0);
+  tap(edited, 0);
+  assert.deepEqual(sent, [['fresh', revised]]);
+  time = '2027-01-05';
+  assert.equal(context.queueJanuaryFollowups().queued, 2);
+  assert.equal(sent.length, 1);
+}

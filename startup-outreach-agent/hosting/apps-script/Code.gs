@@ -156,6 +156,7 @@ function pollTelegram(reviewEnabled) {
 }
 
 function handleTelegramUpdate(config, update, reviewEnabled, acknowledged = false) {
+  if (reviewEnabled && typeof handleJanuaryUpdate === 'function' && handleJanuaryUpdate(config, update, acknowledged)) return;
   const callback = update.callback_query;
   const data = callback?.data || '';
   if (data.startsWith('hosted-test:') || (reviewEnabled && /^(?:hosted-(?:job|mail|bump):|fu_(?:approve|edit|skip):)/.test(data))) {
