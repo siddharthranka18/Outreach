@@ -41,6 +41,7 @@ from startup_agent.routing import junior_pitch_context
 from startup_agent.outreach_upgrades import followup_policy, upgrade_cards
 from startup_agent.wellfound_interest import add_interest_notes
 from startup_agent.gemini_access import configured_key
+from startup_agent.telegram import notify_gemini_access
 from startup_agent.matching.shadow_intern import shadow_intern_signals
 
 logger = logging.getLogger(__name__)
@@ -650,6 +651,7 @@ def publish_hosted_shortlist(session: Session, settings: Settings, *, enquiries_
     if not re.fullmatch(r"https://script\.google\.com/macros/s/[\w-]+/exec", endpoint) or len(secret) < 32:
         raise ValueError("Set OUTREACH_WEB_APP_URL and an OUTREACH_SYNC_SECRET of at least 32 characters.")
     if discovery_failed:
+        notify_gemini_access()
         summary = "Discovery failed: all sources failed.\n" + format_heartbeat(source_funnel(session, settings))
         hosted_request(endpoint, secret, run_id, [], summary=summary)
         return 0
@@ -746,6 +748,7 @@ def publish_hosted_shortlist(session: Session, settings: Settings, *, enquiries_
     cards = [*cards[:100-len(upgrades)], *upgrades]
     if not enquiries_only:
         add_interest_notes(cards, routes, job_urls, session, profile, deadline)
+    notify_gemini_access()
     if upgrades_ready:
         logger.info("Prepared %d high-reply outreach review cards.", len(upgrades))
     logger.info("Prepared %d email enquiry card(s) for hosted review.", len(enquiries))

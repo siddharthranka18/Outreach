@@ -63,6 +63,24 @@ def _private_chat_id() -> int:
     return int(raw_chat_id)
 
 
+def notify_gemini_access():
+    """At most one warning per scheduled process, independent of card counts."""
+    from startup_agent.gemini_access import access_warning
+
+    warning = access_warning()
+    if not warning:
+        return
+    logging.getLogger(__name__).warning("%s", warning)
+    try:
+        _request("sendMessage", {
+            "chat_id": _private_chat_id(),
+            "text": "Outreach · Gemini access warning\n" + warning +
+                    "\nOpenings can still arrive. Standard enquiries can use local drafts.",
+        })
+    except (ValueError, RuntimeError, OSError, TimeoutError):
+        logging.getLogger(__name__).warning("Could not send Gemini warning to private Telegram chat.")
+
+
 def send_test_digest(digest: str) -> int:
     chat_id = _private_chat_id()
     messages = []
