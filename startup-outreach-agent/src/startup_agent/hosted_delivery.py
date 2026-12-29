@@ -29,7 +29,7 @@ from startup_agent.discovery.funding_leads import funded_employers
 from startup_agent.discovery.jd_contacts import extract_jd_contacts, save_jd_contacts
 from startup_agent.discovery.board_tracking import BoardHealth, remember_boards
 from startup_agent.funnel import source_funnel, format_funnel, format_heartbeat
-from startup_agent.email_drafts import FIRST_TOUCH_VERSION, DraftFactError, generate_email_draft
+from startup_agent.email_drafts import FIRST_TOUCH_VERSION, DraftFactError, generate_email_draft, local_enquiry
 from startup_agent.matching.company_track import classify_company_track
 from startup_agent.matching.profile import CandidateProfile
 from startup_agent.matching.startup_filter import StartupEligibilityFilter, StartupEligibilityStatus, enquiry_size, is_recruitment_agency
@@ -524,7 +524,8 @@ def cold_enquiry_cards(candidates: list[dict], profile: CandidateProfile,
         (entry.get("draft") or {}).get("recipient") for entry in history
         if entry.get("delivery") in {"sent", "sending", "uncertain", "replied"}
     }
-    drafts_remaining = max(0,min(15,int(max_new_drafts))) if configured_key() else 0
+    drafts_remaining = max(0, min(15, int(max_new_drafts)))
+    use_gemini = bool(configured_key())
     cards = []
     queued_recipients = set()
     for lead in candidates:
@@ -548,26 +549,29 @@ def cold_enquiry_cards(candidates: list[dict], profile: CandidateProfile,
         company_track = lead.get("company_track") or classify_company_track(lead["context"])
         if (draft.get("recipient") != recipient or draft.get("first_touch_version") != FIRST_TOUCH_VERSION
                 or (draft.get("company_track") != company_track and not draft.get("user_edited"))):
-            if not drafts_remaining or (deadline and time.monotonic() >= deadline):
+            if not drafts_remaining:
                 continue
             route = OutreachRoute(
                 company=name, action="Internship enquiry", title="Software engineering internship enquiry",
                 category="software", contact=recipient, url=lead["source"],
             )
-            try:
-                generated = generate_email_draft(route, profile, enquiry_context=lead["context"], company_track=company_track,
-                                                 settings=settings, deadline=deadline)
-            except DraftFactError as exc:
-                logger.warning("Skipped an enquiry draft after fact checking: %s", exc)
-                drafts_remaining -= 1
-                continue
-            except (ValueError, RuntimeError) as exc:
-                logger.warning("Gemini enquiry drafting stopped for this digest: %s", exc)
-                if draft_stats is not None:
-                    draft_stats["drafting stopped"] += 1
-                drafts_remaining = 0
-                continue
             drafts_remaining -= 1
+            generated = None
+            if use_gemini and (not deadline or time.monotonic() < deadline):
+                try:
+                    generated = generate_email_draft(route, profile, enquiry_context=lead["context"],
+                                                     company_track=company_track, settings=settings, deadline=deadline)
+                except DraftFactError:
+                    logger.warning("Discarded an unverified Gemini draft. Using verified local facts.")
+                except (ValueError, RuntimeError) as exc:
+                    logger.warning("Switching to local enquiries for this digest: %s", exc)
+                    use_gemini = False
+            if generated is None:
+                try:
+                    generated = local_enquiry(route, profile, company_track, lead["context"])
+                except DraftFactError as exc:
+                    logger.warning("Skipped an invalid local enquiry: %s", exc)
+                    continue
             if draft_stats is not None and generated.model:
                 draft_stats[generated.model] += 1
             draft = {"recipient": recipient, "subject": generated.subject, "body": generated.body}
@@ -607,7 +611,7 @@ def preview_outreach_streams(session: Session, settings: Settings, routes, *, dr
              "Preview only. Gmail thread history, recipient approvals, and live research are checked at delivery."]
     if draft_examples:
         if not configured_key():
-            lines.append("Set GEMINI_API_KEY to generate enquiry examples.")
+            lines.append("Using local enquiry examples without Gemini.")
         examples = cold_enquiry_cards(candidates, profile, matches, [], max_new_drafts=3,
                                       settings=settings, deadline=time.monotonic() + 90)
         lines.append(f"Validated enquiry draft examples: {len(examples)}")
@@ -761,7 +765,7 @@ def publish_hosted_shortlist(session: Session, settings: Settings, *, enquiries_
     kwargs = {"outreach_policy": followup_policy(settings.outreach_upgrades)} if upgrades_ready else {}
     lead_counts = f"Prepared {len(routes)} job routes, {len(enquiries)} standard enquiries and {len(upgrades)} technical drafts.\n"
     if draft_stats:
-        model_summary = "Gemini drafts: " + ", ".join(f"{name} ({count})" for name, count in draft_stats.items())
+        model_summary = "Draft sources: " + ", ".join(f"{name} ({count})" for name, count in draft_stats.items())
         logger.info("%s", model_summary)
         lead_counts += model_summary + "\n"
     if not first_touch_ready:

@@ -2,7 +2,6 @@
 
 import json
 import logging
-import os
 import random
 import re
 from dataclasses import dataclass
@@ -255,6 +254,45 @@ def format_email_draft(route: OutreachRoute, profile: CandidateProfile) -> str:
         "I'd be happy to share more about my work.\n\n"
         f"Thanks,\n{name}"
     )
+
+
+def local_enquiry(route, profile, track, context):
+    """Build an independent first touch from verified facts, never raw scraped prose."""
+    company = " ".join(route.company.split())[:78]
+    if not company or re.search(r"@|https?://|www\.", company, re.I):
+        raise DraftFactError("Missing or unsafe company name.")
+    interests = {
+        "ai": "how you tell when a model’s answer is useful enough to show a user",
+        "backend_notifications": "how you handle retries without sending someone the same update twice",
+        "fullstack": "how you decide which parts of a user’s workflow to simplify first",
+        "backend_systems": "how your team keeps APIs responsive as more people use them",
+    }
+    topic = interests.get(track, interests["backend_systems"])
+    if re.search(r"\b(?:retrieval|RAG|vector search)\b", context or "", re.I):
+        topic = "how your team checks whether a search brought back the right context"
+    elif re.search(r"\b(?:payments|checkout)\b", context or "", re.I):
+        topic = "how your team handles a payment that times out midway through checkout"
+    skills = [s for s in ("Node.js", "React", "Python", "FastAPI", "LangChain")
+              if s.lower() in profile.all_skills]
+    work = "I’ve worked with " + ", ".join(skills) + ". " if skills else ""
+    evidence = " ".join(h for exp in profile.experiences if "intern" in exp.role.lower()
+                        for h in exp.highlights).lower()
+    if "gps tracking" in evidence and "workforce management" in evidence:
+        work += "During my internship, I worked on background GPS tracking for a workforce management app. "
+    subject = f"Software engineering internship at {company}"
+    body = (f"I’m curious about {topic}. That’s the kind of problem I’d love to work on at {company}.\n\n"
+            f"{work}I’m open to backend, full-stack or applied AI work. "
+            "Would your team be open to a software engineering intern?")
+    if (validate_cold_email_draft(subject, body, [], standard_enquiry=True)
+            or draft_fact_violation(subject, body, profile)):
+        raise DraftFactError("Local enquiry failed validation.")
+    links = "".join(f"\n{label}: {profile.public_links[key]}" for key, label in (
+        ("github", "GitHub"), ("linkedin", "LinkedIn"),
+    ) if profile.public_links.get(key))
+    rendered = f"Hi {company} team,\n\n{body}\n\nThanks,\n{profile.name}{links}"
+    if len(rendered) > 3000:
+        raise DraftFactError("Local draft exceeds the review card limit.")
+    return EmailDraft(route.contact, subject, rendered, route.url or "", model="local")
 
 
 def generate_llm_email_draft(route: OutreachRoute, profile: CandidateProfile, *, settings=None) -> str:
