@@ -79,7 +79,7 @@ class GeminiWebSearchSource(PublicPostsSource):
         )
         response = gemini_post(
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-            key=self.api_key, post=client.post,
+            key=self.api_key, post=client.post, retry_transient=True,
             json={"contents": [{"parts": [{"text": prompt}]}], "tools": [{"google_search": {}}],
                   "generationConfig": {"maxOutputTokens": 2500, "temperature": 0.1}},
             timeout=min(14, deadline - time.monotonic()),

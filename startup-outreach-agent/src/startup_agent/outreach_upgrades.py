@@ -2,7 +2,6 @@
 
 from datetime import datetime, timedelta, timezone
 import logging
-import os
 import time
 from urllib.parse import urlsplit
 

@@ -2,7 +2,6 @@
 
 import json
 import logging
-import os
 import re
 import time
 from urllib.parse import urlsplit
@@ -73,7 +72,7 @@ def _generate(listings, profile, key):
             "systemInstruction": {"parts": [{"text": PROMPT}]},
             "contents": [{"role": "user", "parts": [{"text": json.dumps(facts)}]}],
             "generationConfig": {"responseMimeType": "application/json", "maxOutputTokens": 2200},
-        }, timeout=8,
+        }, timeout=8, retry_transient=True,
     )
     response.raise_for_status()
     answers = json.loads(response.json()["candidates"][0]["content"]["parts"][0]["text"])
